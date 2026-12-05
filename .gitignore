@@ -17,7 +17,6 @@ skyutils-logs*.txt
 
 # Database & cache data
 *.db
-!prisma/dev.db
 *.db-journal
 dump.rdb
 pgdata/
