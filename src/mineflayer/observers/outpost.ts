@@ -49,6 +49,13 @@ export class OutpostObserver {
       return [];
     }
 
+    const loc = mineflayerManager.getCurrentLocation();
+    if (!loc.inSkyPvP) {
+      log.debug({ server: loc.server }, 'Skipping outpost scan: bot is not in SkyPvP yet');
+      mineflayerManager.ensureInSkyPvP();
+      return [];
+    }
+
     const bot = mineflayerManager.getBot();
     if (!bot) return [];
 
@@ -74,8 +81,6 @@ export class OutpostObserver {
 
   private openAndParseWindow(bot: Bot, diagnosticMode: boolean): Promise<ParsedOutpostState[]> {
     return new Promise((resolve, reject) => {
-      let windowHandled = false;
-
       const timeout = setTimeout(() => {
         bot.removeListener('windowOpen', onWindow);
         reject(new Error('Timeout waiting for Warzone Events GUI window to open'));
@@ -91,7 +96,6 @@ export class OutpostObserver {
           return;
         }
 
-        windowHandled = true;
         clearTimeout(timeout);
         bot.removeListener('windowOpen', onWindow);
 
@@ -128,14 +132,6 @@ export class OutpostObserver {
 
       // Execute /outposts (the native Minecraft slash command on PikaNetwork)
       mineflayerManager.sendCommand('/outposts');
-
-      // Fallback to ./outposts after 2500ms if not opened yet
-      setTimeout(() => {
-        if (!windowHandled && this.isScanning) {
-          log.debug('Trying fallback command ./outposts');
-          mineflayerManager.sendCommand('./outposts');
-        }
-      }, 2500);
     });
   }
 

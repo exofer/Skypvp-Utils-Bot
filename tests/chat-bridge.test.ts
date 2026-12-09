@@ -51,6 +51,8 @@ describe('Minecraft Chat Bridge Filtering & Sanitization', () => {
     expect(isIgnoredOrSpamMessage('PikaNetwork » Successful login!')).toBe(true);
     expect(isIgnoredOrSpamMessage('(!) Fly mode enabled.')).toBe(true);
     expect(isIgnoredOrSpamMessage('Server Queue ▏ You are queued to join SkyPvP')).toBe(true);
+    expect(isIgnoredOrSpamMessage('PikaNetwork » Unknown command.')).toBe(true);
+    expect(isIgnoredOrSpamMessage('Type /queue leave or click here to leave the queue!')).toBe(true);
     expect(isIgnoredOrSpamMessage('[Purge] <Arcane> Tobirama › regular chat')).toBe(false);
   });
 });

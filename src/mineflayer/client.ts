@@ -85,6 +85,8 @@ export class MineflayerManager extends EventEmitter {
   private currentProxyUrl: string | null = null;
   private autoReconnectEnabled = true;
   private loggedIn = false;
+  private inSkyPvPChatConfirmed = false;
+  private lastSkyPvpNavAttempt = 0;
 
   // Diagnostics and circuit-breaker state
   private phase: ConnectionPhase = 'idle';
@@ -151,14 +153,26 @@ export class MineflayerManager extends EventEmitter {
     } catch {}
 
     const text = sbItems.join(' ').toLowerCase();
-    const inSkyPvP = text.includes('skypvp') || text.includes('sky pvp');
     const isHub = text.includes('hub') || text.includes('lobby');
+    const inSkyPvP = !isHub && (text.includes('skypvp') || text.includes('sky pvp') || this.inSkyPvPChatConfirmed);
 
     return {
       server: inSkyPvP ? 'SkyPvP' : isHub ? 'Lobby' : sbItems[0] || 'Unknown/Connecting',
       inSkyPvP,
       scoreboard: sbItems,
     };
+  }
+
+  public ensureInSkyPvP(): void {
+    if (!this.isConnected()) return;
+    if (this.getCurrentLocation().inSkyPvP) return;
+
+    const now = Date.now();
+    if (now - this.lastSkyPvpNavAttempt < 20000) return;
+
+    this.lastSkyPvpNavAttempt = now;
+    log.info('Bot is in Lobby/Hub; sending /server skypvp to enter SkyPvP');
+    this.sendCommand('/server skypvp');
   }
 
   public getBot(): Bot | null {
@@ -244,6 +258,7 @@ export class MineflayerManager extends EventEmitter {
     this.connecting = false;
     this.connectTime = null;
     this.loggedIn = false;
+    this.inSkyPvPChatConfirmed = false;
   }
 
   /**
@@ -312,6 +327,8 @@ export class MineflayerManager extends EventEmitter {
     this.lastDisconnectCode = null;
     this.lastDisconnectAt = null;
     this.loggedIn = false;
+    this.inSkyPvPChatConfirmed = false;
+    this.lastSkyPvpNavAttempt = 0;
 
     const myConnId = ++this.connectionId;
 
@@ -589,6 +606,17 @@ export class MineflayerManager extends EventEmitter {
           }
 
           // Handle server change notifications
+          if (lower.includes('welcome to skypvp')) {
+            this.inSkyPvPChatConfirmed = true;
+            log.info('Confirmed bot entered SkyPvP subserver');
+          } else if (
+            lower.includes('welcome to pikanetwork') ||
+            lower.includes('connecting to hub') ||
+            lower.includes('sending you to hub')
+          ) {
+            this.inSkyPvPChatConfirmed = false;
+          }
+
           if (lower.includes('connecting to skypvp') || lower.includes('sending you to skypvp')) {
             log.info('Minecraft server confirmed connecting to SkyPvP');
           }

@@ -27,6 +27,9 @@ export class ChatBridgeService {
 
   private registerListener(): void {
     mineflayerManager.on('chatMessage', async (raw: string, jsonMsg?: any) => {
+      if (!mineflayerManager.getCurrentLocation().inSkyPvP) {
+        return;
+      }
       await this.handleIncomingMinecraftMessage(raw, jsonMsg);
     });
   }

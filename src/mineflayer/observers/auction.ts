@@ -82,6 +82,13 @@ export class AuctionObserver {
       return [];
     }
 
+    const loc = mineflayerManager.getCurrentLocation();
+    if (!loc.inSkyPvP) {
+      log.debug({ server: loc.server }, 'Skipping auction scan: bot is not in SkyPvP yet');
+      mineflayerManager.ensureInSkyPvP();
+      return [];
+    }
+
     const bot = mineflayerManager.getBot();
     if (!bot) return [];
 

@@ -552,17 +552,27 @@ export function isIgnoredOrSpamMessage(text: string): boolean {
 
   const lower = clean.toLowerCase();
 
-  // Filter internal login/connection notices
+  // Filter internal login/connection notices & command errors
   if (
     lower.includes('please register') ||
+    lower.includes('please login') ||
     lower.includes('successfully registered') ||
     lower.includes('successful login') ||
+    lower.includes('you are already logged in') ||
     lower.includes('welcome to pikanetwork') ||
     lower.includes('right click the server selector') ||
     lower.includes('trying to send you to') ||
     lower.includes('server queue') ||
     lower.includes('you are in position') ||
+    lower.includes('type /queue leave') ||
     lower.includes('cannot direct connect you to') ||
+    lower.includes('unknown command') ||
+    lower.includes('currently playing with') ||
+    lower.includes('more pikanetwork? click below') ||
+    lower.includes('site - store - vote') ||
+    lower.includes('tiktok - youtube - insta') ||
+    lower.includes('buy gold, ranks') ||
+    lower.includes('at store.pika-network.net') ||
     lower.startsWith('(!) fly mode enabled')
   ) {
     return true;
