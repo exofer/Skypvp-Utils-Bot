@@ -24,6 +24,7 @@ import {
   isValidHttpUrl,
   parseRoleIdsInput,
   parseBonusRolesInput,
+  getRequiredRoleIds,
   getExcludedRoleIds,
   getBonusRoleRules,
 } from '../../services/giveaway.js';
@@ -79,6 +80,9 @@ export const giveawayCommand: CommandModule = {
         )
         .addRoleOption((opt) =>
           opt.setName('required_role').setDescription('Role required to enter the giveaway')
+        )
+        .addStringOption((opt) =>
+          opt.setName('required_roles').setDescription('Multiple required roles (@Role1 @Role2 or IDs)')
         )
         .addRoleOption((opt) =>
           opt.setName('excluded_role').setDescription('Role excluded from entering the giveaway')
@@ -187,6 +191,28 @@ export const giveawayCommand: CommandModule = {
         .setDescription('Inspect details and customization settings of a giveaway')
         .addStringOption((opt) =>
           opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('require-role')
+        .setDescription('Add, remove, or clear required roles on a giveaway')
+        .addStringOption((opt) =>
+          opt
+            .setName('action')
+            .setDescription('Action to perform')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Add role', value: 'add' },
+              { name: 'Remove role', value: 'remove' },
+              { name: 'Clear all', value: 'clear' }
+            )
+        )
+        .addStringOption((opt) =>
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+        )
+        .addRoleOption((opt) =>
+          opt.setName('role').setDescription('Role to require or unrequire')
         )
     )
     .addSubcommand((sub) =>
@@ -375,6 +401,12 @@ export const giveawayCommand: CommandModule = {
         return;
       }
 
+      const requiredSingle = interaction.options.getRole('required_role')?.id;
+      const requiredMulti = parseRoleIdsInput(interaction.options.getString('required_roles'));
+      const requiredRoleIds = Array.from(
+        new Set([...(requiredSingle ? [requiredSingle] : []), ...requiredMulti])
+      );
+
       const excludedSingle = interaction.options.getRole('excluded_role')?.id;
       const excludedMulti = parseRoleIdsInput(interaction.options.getString('excluded_roles'));
       const excludedRoleIds = Array.from(
@@ -403,7 +435,8 @@ export const giveawayCommand: CommandModule = {
           footerText: interaction.options.getString('footer'),
           buttonLabel: interaction.options.getString('button_label'),
           buttonEmoji: interaction.options.getString('button_emoji'),
-          requiredRoleId: interaction.options.getRole('required_role')?.id ?? null,
+          requiredRoleId: requiredRoleIds[0] ?? null,
+          requiredRoleIds,
           excludedRoleIds,
           bonusRoleId: interaction.options.getRole('bonus_role')?.id ?? null,
           bonusEntries: defaultBonusEntries,
@@ -622,6 +655,7 @@ export const giveawayCommand: CommandModule = {
 
       const hexStr = g.embedColor !== null ? `#${g.embedColor.toString(16).padStart(6, '0')}` : 'Default';
       const ts = Math.floor((g.endedAt ?? g.endsAt).getTime() / 1000);
+      const requiredRoles = getRequiredRoleIds(g);
       const excludedRoles = getExcludedRoleIds(g);
       const bonusRules = getBonusRoleRules(g);
       const embed = infoEmbed(
@@ -634,16 +668,48 @@ export const giveawayCommand: CommandModule = {
           `**Entries**: ${g.entriesCount}\n` +
           `**Ends / Ended**: <t:${ts}:R> (<t:${ts}:f>)\n\n` +
           `**Customization**\n` +
-          `• Title: \`${g.title || '🎉 GIVEAWAY'}\`\n` +
+          `• Title: \`${g.title || g.prize}\`\n` +
           `• Color: \`${hexStr}\`\n` +
           `• Button: ${g.buttonEmoji} \`${g.buttonLabel}\`\n` +
-          `• Required Role: ${g.requiredRoleId ? `<@&${g.requiredRoleId}>` : 'None'}\n` +
+          `• Required Roles: ${requiredRoles.length > 0 ? requiredRoles.map((id) => `<@&${id}>`).join(', ') : 'None'}\n` +
           `• Excluded Roles: ${excludedRoles.length > 0 ? excludedRoles.map((id) => `<@&${id}>`).join(', ') : 'None'}\n` +
           `• Bonus Roles: ${bonusRules.length > 0 ? bonusRules.map((r) => `<@&${r.roleId}> (+${r.entries})`).join(', ') : 'None'}\n` +
           `• Min Account Age: ${g.minAccountAgeDays ? `${g.minAccountAgeDays} days` : 'None'}`
       );
 
       await interaction.editReply({ embeds: [embed] });
+    } else if (sub === 'require-role') {
+      const action = interaction.options.getString('action', true) as 'add' | 'remove' | 'clear';
+      const giveawayId = interaction.options.getString('giveaway_id', true).trim();
+      const role = interaction.options.getRole('role');
+
+      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
+      if (!existing || existing.guildId !== interaction.guildId) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
+        });
+        return;
+      }
+
+      if (action !== 'clear' && !role) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Role Required', 'Please specify a `role` to add or remove.')],
+        });
+        return;
+      }
+
+      const updated = await giveawayService.updateRequiredRoles(giveawayId, action, role?.id);
+      const list = updated ? getRequiredRoleIds(updated) : [];
+      await interaction.editReply({
+        embeds: [
+          successEmbed(
+            'Required Roles Updated',
+            list.length > 0
+              ? `Current required roles: ${list.map((id) => `<@&${id}>`).join(', ')}`
+              : 'All required roles have been cleared.'
+          ),
+        ],
+      });
     } else if (sub === 'exclude-role') {
       const action = interaction.options.getString('action', true) as 'add' | 'remove' | 'clear';
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();

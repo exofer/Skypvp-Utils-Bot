@@ -33,6 +33,7 @@ function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayW
     buttonLabel: 'Enter Giveaway',
     buttonEmoji: '🎉',
     requiredRoleId: null,
+    requiredRoleIds: null,
     excludedRoleIds: null,
     bonusRoleId: null,
     bonusEntries: 1,
@@ -123,6 +124,7 @@ describe('Giveaway Embed & Button Customization', () => {
       thumbnailUrl: 'https://example.com/thumb.png',
       footerText: 'SkyPvP Events',
       requiredRoleId: 'role_req',
+      requiredRoleIds: JSON.stringify(['role_req', 'role_req2']),
       excludedRoleIds: JSON.stringify(['role_excl1', 'role_excl2']),
       bonusRolesJson: JSON.stringify([
         { roleId: 'role_vip', entries: 2 },
@@ -134,10 +136,11 @@ describe('Giveaway Embed & Button Customization', () => {
     });
 
     const embed = buildGiveawayEmbed(g).toJSON();
-    expect(embed.title).toBe('⚔️ SkyPvP Season Drop');
+    expect(embed.title).toBe('🎉 ⚔️ SkyPvP Season Drop');
     expect(embed.color).toBe(0xff5733);
     expect(embed.description).toContain('10,000 Gold');
     expect(embed.description).toContain('React below to win!');
+    expect(embed.description).toContain('<@host_1>');
     expect(embed.image?.url).toBe('https://example.com/banner.png');
     expect(embed.thumbnail?.url).toBe('https://example.com/thumb.png');
     expect(embed.footer?.text).toContain('SkyPvP Events');
@@ -147,8 +150,9 @@ describe('Giveaway Embed & Button Customization', () => {
     expect(entriesField?.value).toBe('**10**');
     expect(entriesField?.value).not.toContain('tickets');
 
-    const rulesField = embed.fields?.find((f) => f.name.includes('Entry Rules'));
+    const rulesField = embed.fields?.find((f) => f.name.includes('Requirements & Bonuses'));
     expect(rulesField?.value).toContain('<@&role_req>');
+    expect(rulesField?.value).toContain('<@&role_req2>');
     expect(rulesField?.value).toContain('<@&role_excl1>');
     expect(rulesField?.value).toContain('<@&role_excl2>');
     expect(rulesField?.value).toContain('<@&role_vip> (+2 extra)');
@@ -169,7 +173,7 @@ describe('Giveaway Embed & Button Customization', () => {
     });
 
     const embed = buildGiveawayEmbed(g).toJSON();
-    expect(embed.title).toContain('ENDED');
+    expect(embed.title).toContain('Ended');
     const winnersField = embed.fields?.find((f) => f.name.includes('🥇'));
     expect(winnersField?.value).toBe('<@u1>, <@u2>');
 
@@ -193,6 +197,7 @@ describe('Giveaway Embed & Button Customization', () => {
         'cancel',
         'list',
         'info',
+        'require-role',
         'exclude-role',
         'bonus-role',
       ])

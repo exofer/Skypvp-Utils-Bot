@@ -158,6 +158,26 @@ export function parseBonusRolesInput(raw?: string | null, defaultEntries = 1): B
   return rules;
 }
 
+export function getRequiredRoleIds(
+  giveaway: Pick<Giveaway, 'requiredRoleId' | 'requiredRoleIds'>
+): string[] {
+  const set = new Set<string>();
+  if (giveaway.requiredRoleIds) {
+    try {
+      const parsed = JSON.parse(giveaway.requiredRoleIds);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          if (typeof id === 'string') set.add(id);
+        }
+      }
+    } catch {}
+  }
+  if (giveaway.requiredRoleId) {
+    set.add(giveaway.requiredRoleId);
+  }
+  return Array.from(set);
+}
+
 export function getExcludedRoleIds(giveaway: Pick<Giveaway, 'excludedRoleIds'>): string[] {
   if (!giveaway.excludedRoleIds) return [];
   try {
@@ -251,52 +271,48 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
       : COLORS.CHAT
     : giveaway.embedColor ?? COLORS.INFO;
 
-  const defaultTitle = isCancelled
-    ? '🚫 GIVEAWAY CANCELLED'
-    : isEnded
-    ? '🎊 GIVEAWAY ENDED'
-    : '🎉 GIVEAWAY';
-
+  const baseHeading = giveaway.title || giveaway.prize;
   const title = truncateField(
     isCancelled
-      ? `🚫 ${giveaway.title ? `${giveaway.title} (Cancelled)` : 'GIVEAWAY CANCELLED'}`
+      ? `🚫 ${baseHeading} • Cancelled`
       : isEnded
-      ? `🎊 ${giveaway.title ? `${giveaway.title} (Ended)` : 'GIVEAWAY ENDED'}`
-      : giveaway.title || defaultTitle,
+      ? `🎊 ${baseHeading} • Ended`
+      : `🎉 ${baseHeading}`,
     EMBED_LIMITS.TITLE
   );
 
-  const lines: string[] = [`### 🎁 ${giveaway.prize}`];
-  if (giveaway.description) {
-    lines.push('', giveaway.description);
-  }
-
   const endsUnix = Math.floor((giveaway.endedAt ?? giveaway.endsAt).getTime() / 1000);
+  const timeLabel = isEnded ? 'Ended' : isCancelled ? 'Cancelled' : 'Ends';
+
+  const descParts: string[] = [];
+  if (giveaway.title) {
+    descParts.push(`### 🎁 ${giveaway.prize}`);
+  }
+  if (giveaway.description) {
+    descParts.push(giveaway.description);
+  }
+  if (descParts.length > 0) {
+    descParts.push('');
+  }
+  descParts.push(
+    `⏱️ **${timeLabel}:** <t:${endsUnix}:R> (<t:${endsUnix}:f>)`,
+    `👑 **Hosted by:** <@${giveaway.hostId}>`
+  );
 
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
-    .setDescription(truncateField(lines.join('\n'), EMBED_LIMITS.DESCRIPTION))
+    .setDescription(truncateField(descParts.join('\n'), EMBED_LIMITS.DESCRIPTION))
     .addFields(
-      {
-        name: '👑 Hosted By',
-        value: `<@${giveaway.hostId}>`,
-        inline: true,
-      },
       {
         name: '🏆 Winners',
         value: `**${giveaway.winnerCount}**`,
         inline: true,
       },
       {
-        name: '🎟️ Entries',
+        name: '👥 Entries',
         value: `**${giveaway.entriesCount}**`,
         inline: true,
-      },
-      {
-        name: isEnded ? '⏱️ Ended' : isCancelled ? '⏱️ Cancelled' : '⏱️ Ends',
-        value: `<t:${endsUnix}:R> (<t:${endsUnix}:f>)`,
-        inline: false,
       }
     )
     .setFooter({
@@ -311,12 +327,17 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
 
   // Requirements / Bonus section (only shown when configured)
   const rules: string[] = [];
-  if (giveaway.requiredRoleId) {
-    rules.push(`• **Required Role**: <@&${giveaway.requiredRoleId}>`);
+  const requiredRoles = getRequiredRoleIds(giveaway);
+  if (requiredRoles.length > 0) {
+    rules.push(
+      `• **Required ${requiredRoles.length === 1 ? 'Role' : 'Roles'}**: ${requiredRoles.map((id) => `<@&${id}>`).join(', ')}`
+    );
   }
   const excludedRoles = getExcludedRoleIds(giveaway);
   if (excludedRoles.length > 0) {
-    rules.push(`• **Excluded ${excludedRoles.length === 1 ? 'Role' : 'Roles'}**: ${excludedRoles.map((id) => `<@&${id}>`).join(', ')}`);
+    rules.push(
+      `• **Excluded ${excludedRoles.length === 1 ? 'Role' : 'Roles'}**: ${excludedRoles.map((id) => `<@&${id}>`).join(', ')}`
+    );
   }
   const bonusRules = getBonusRoleRules(giveaway);
   if (bonusRules.length > 0) {
@@ -331,7 +352,7 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
 
   if (rules.length > 0 && !isCancelled) {
     embed.addFields({
-      name: '📋 Entry Rules',
+      name: '📋 Requirements & Bonuses',
       value: rules.join('\n'),
       inline: false,
     });
@@ -413,6 +434,7 @@ export interface CreateGiveawayInput {
   buttonLabel?: string | null;
   buttonEmoji?: string | null;
   requiredRoleId?: string | null;
+  requiredRoleIds?: string[];
   excludedRoleIds?: string[];
   bonusRoleId?: string | null;
   bonusEntries?: number;
@@ -458,6 +480,13 @@ export class GiveawayService {
   ): Promise<GiveawayWithStats> {
     const endsAt = new Date(Date.now() + input.durationMs);
 
+    const mergedRequiredSet = new Set<string>();
+    if (input.requiredRoleId) mergedRequiredSet.add(input.requiredRoleId);
+    if (input.requiredRoleIds) {
+      for (const id of input.requiredRoleIds) mergedRequiredSet.add(id);
+    }
+    const mergedRequiredList = Array.from(mergedRequiredSet);
+
     const excludedRoleIds = input.excludedRoleIds && input.excludedRoleIds.length > 0
       ? JSON.stringify(Array.from(new Set(input.excludedRoleIds)))
       : null;
@@ -490,7 +519,8 @@ export class GiveawayService {
         footerText: input.footerText ?? null,
         buttonLabel: input.buttonLabel?.trim() || 'Enter Giveaway',
         buttonEmoji: input.buttonEmoji?.trim() || '🎉',
-        requiredRoleId: input.requiredRoleId ?? null,
+        requiredRoleId: mergedRequiredList[0] ?? null,
+        requiredRoleIds: mergedRequiredList.length > 0 ? JSON.stringify(mergedRequiredList) : null,
         excludedRoleIds,
         bonusRoleId: mergedBonusList[0]?.roleId ?? null,
         bonusEntries: mergedBonusList[0]?.entries ?? Math.max(1, Math.min(20, input.bonusEntries ?? 1)),
@@ -504,12 +534,23 @@ export class GiveawayService {
     const embed = buildGiveawayEmbed(hydrated);
     const components = buildGiveawayComponents(hydrated);
 
-    const content = input.pingRoleId ? `<@&${input.pingRoleId}>` : undefined;
+    const isEveryone = input.pingRoleId === input.guildId;
+    const content = input.pingRoleId
+      ? isEveryone
+        ? '@everyone'
+        : `<@&${input.pingRoleId}>`
+      : undefined;
+    const allowedMentions = input.pingRoleId
+      ? isEveryone
+        ? { parse: ['everyone' as const] }
+        : { roles: [input.pingRoleId] }
+      : { parse: [] };
+
     const msg = await (channel as any).send({
       content,
       embeds: [embed],
       components,
-      allowedMentions: input.pingRoleId ? { roles: [input.pingRoleId] } : { parse: [] },
+      allowedMentions,
     });
 
     const updated = await prisma.giveaway.update({
@@ -568,12 +609,13 @@ export class GiveawayService {
       }
     }
 
-    if (giveaway.requiredRoleId) {
-      const hasReq = member?.roles?.cache?.has(giveaway.requiredRoleId) ?? false;
-      if (!hasReq) {
+    const requiredRoles = getRequiredRoleIds(giveaway);
+    if (requiredRoles.length > 0) {
+      const missingRole = requiredRoles.find((id) => !(member?.roles?.cache?.has(id) ?? false));
+      if (missingRole) {
         return {
           ok: false,
-          error: `You need the <@&${giveaway.requiredRoleId}> role to enter this giveaway.`,
+          error: `You need the <@&${missingRole}> role to enter this giveaway.`,
         };
       }
     }
@@ -636,6 +678,36 @@ export class GiveawayService {
     const updated = await prisma.giveaway.update({
       where: { id: giveawayId },
       data,
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    return hydrated;
+  }
+
+  public async updateRequiredRoles(
+    giveawayId: string,
+    action: 'add' | 'remove' | 'clear',
+    roleId?: string
+  ): Promise<GiveawayWithStats | null> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return null;
+
+    let current = getRequiredRoleIds(existing);
+    if (action === 'clear') {
+      current = [];
+    } else if (action === 'add' && roleId) {
+      if (!current.includes(roleId)) current.push(roleId);
+    } else if (action === 'remove' && roleId) {
+      current = current.filter((id) => id !== roleId);
+    }
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        requiredRoleId: current[0] ?? null,
+        requiredRoleIds: current.length > 0 ? JSON.stringify(current) : null,
+      },
     });
 
     const hydrated = await this.hydrateStats(updated);

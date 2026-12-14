@@ -407,6 +407,7 @@ model Giveaway {
 
   // Entry rules & bonuses
   requiredRoleId    String?
+  requiredRoleIds   String?
   excludedRoleIds   String?
   bonusRoleId       String?
   bonusEntries      Int      @default(1)
