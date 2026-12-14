@@ -1,0 +1,159 @@
+import { describe, it, expect } from 'vitest';
+import {
+  parseGiveawayDuration,
+  parseEmbedColor,
+  selectWeightedWinners,
+  buildGiveawayEmbed,
+  buildGiveawayComponents,
+  type GiveawayWithStats,
+} from '../src/services/giveaway.js';
+import { giveawayCommand } from '../src/commands/admin/giveaway.js';
+import { PermissionLevel } from '../src/permissions/levels.js';
+
+function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayWithStats {
+  return {
+    id: 'gw_test_123',
+    guildId: 'guild_1',
+    channelId: 'chan_1',
+    messageId: 'msg_1',
+    hostId: 'host_1',
+    prize: '10,000 Gold',
+    description: null,
+    winnerCount: 2,
+    endsAt: new Date(Date.now() + 3_600_000),
+    endedAt: null,
+    status: 'ACTIVE',
+    embedColor: null,
+    title: null,
+    imageUrl: null,
+    thumbnailUrl: null,
+    footerText: null,
+    buttonLabel: 'Enter Giveaway',
+    buttonEmoji: '🎉',
+    requiredRoleId: null,
+    bonusRoleId: null,
+    bonusEntries: 1,
+    pingRoleId: null,
+    minAccountAgeDays: null,
+    winnerIds: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    entriesCount: 5,
+    totalTickets: 5,
+    ...overrides,
+  };
+}
+
+describe('Giveaway Duration & Color Parsing', () => {
+  it('parses valid single and combined duration strings', () => {
+    expect(parseGiveawayDuration('30s')).toBe(30_000);
+    expect(parseGiveawayDuration('15m')).toBe(15 * 60_000);
+    expect(parseGiveawayDuration('2h')).toBe(2 * 3_600_000);
+    expect(parseGiveawayDuration('1d 12h')).toBe(36 * 3_600_000);
+    expect(parseGiveawayDuration('1w')).toBe(7 * 86_400_000);
+  });
+
+  it('rejects invalid or out-of-bounds durations', () => {
+    expect(parseGiveawayDuration('')).toBeNull();
+    expect(parseGiveawayDuration('5s')).toBeNull(); // below 10s minimum
+    expect(parseGiveawayDuration('45d')).toBeNull(); // above 30d maximum
+    expect(parseGiveawayDuration('2h foo')).toBeNull();
+  });
+
+  it('parses hex colors and named presets', () => {
+    expect(parseEmbedColor('#FF5733')).toBe(0xff5733);
+    expect(parseEmbedColor('00b0f4')).toBe(0x00b0f4);
+    expect(parseEmbedColor('gold')).toBe(0xfee75c);
+    expect(parseEmbedColor('PURPLE')).toBe(0x9b59b6);
+    expect(parseEmbedColor('notacolor')).toBeNull();
+  });
+});
+
+describe('Weighted Winner Selection', () => {
+  it('selects unique winners without duplicates', () => {
+    const entries = [
+      { userId: 'u1', weight: 1 },
+      { userId: 'u2', weight: 5 },
+      { userId: 'u3', weight: 2 },
+    ];
+    const winners = selectWeightedWinners(entries, 2);
+    expect(winners).toHaveLength(2);
+    expect(new Set(winners).size).toBe(2);
+  });
+
+  it('respects excluded users for rerolls and caps at available pool', () => {
+    const entries = [
+      { userId: 'u1', weight: 1 },
+      { userId: 'u2', weight: 1 },
+    ];
+    const rerolled = selectWeightedWinners(entries, 2, new Set(['u1']));
+    expect(rerolled).toEqual(['u2']);
+    expect(selectWeightedWinners([], 1)).toEqual([]);
+  });
+});
+
+describe('Giveaway Embed & Button Customization', () => {
+  it('renders custom title, color, description, images, rules, and footer on active giveaway', () => {
+    const g = makeMockGiveaway({
+      title: '⚔️ SkyPvP Season Drop',
+      description: 'React below to win!',
+      embedColor: 0xff5733,
+      imageUrl: 'https://example.com/banner.png',
+      thumbnailUrl: 'https://example.com/thumb.png',
+      footerText: 'SkyPvP Events',
+      requiredRoleId: 'role_req',
+      bonusRoleId: 'role_vip',
+      bonusEntries: 2,
+      minAccountAgeDays: 14,
+      entriesCount: 10,
+      totalTickets: 14,
+    });
+
+    const embed = buildGiveawayEmbed(g).toJSON();
+    expect(embed.title).toBe('⚔️ SkyPvP Season Drop');
+    expect(embed.color).toBe(0xff5733);
+    expect(embed.description).toContain('10,000 Gold');
+    expect(embed.description).toContain('React below to win!');
+    expect(embed.image?.url).toBe('https://example.com/banner.png');
+    expect(embed.thumbnail?.url).toBe('https://example.com/thumb.png');
+    expect(embed.footer?.text).toContain('SkyPvP Events');
+    expect(embed.footer?.text).toContain(g.id);
+
+    const rulesField = embed.fields?.find((f) => f.name.includes('Entry Rules'));
+    expect(rulesField?.value).toContain('<@&role_req>');
+    expect(rulesField?.value).toContain('<@&role_vip>');
+    expect(rulesField?.value).toContain('14 days');
+
+    const rows = buildGiveawayComponents(g);
+    const btnJson = rows[0]!.components[0]!.toJSON() as any;
+    expect(btnJson.label).toBe('Enter Giveaway (10)');
+    expect(btnJson.disabled).toBe(false);
+  });
+
+  it('renders winners and disables enter button when ended', () => {
+    const g = makeMockGiveaway({
+      status: 'ENDED',
+      endedAt: new Date(),
+      winnerIds: JSON.stringify(['u1', 'u2']),
+    });
+
+    const embed = buildGiveawayEmbed(g).toJSON();
+    expect(embed.title).toContain('ENDED');
+    const winnersField = embed.fields?.find((f) => f.name.includes('🥇'));
+    expect(winnersField?.value).toBe('<@u1>, <@u2>');
+
+    const rows = buildGiveawayComponents(g);
+    const btnJson = rows[0]!.components[0]!.toJSON() as any;
+    expect(btnJson.disabled).toBe(true);
+  });
+
+  it('defines /giveaway command with all subcommands and ADMIN permission', () => {
+    const json = giveawayCommand.data.toJSON();
+    expect(json.name).toBe('giveaway');
+    expect(giveawayCommand.permission).toBe(PermissionLevel.ADMIN);
+    const subNames = json.options?.map((o: any) => o.name) || [];
+    expect(subNames).toEqual(
+      expect.arrayContaining(['create', 'edit', 'customize', 'end', 'reroll', 'cancel', 'list', 'info'])
+    );
+  });
+});

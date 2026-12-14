@@ -1,0 +1,717 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  type GuildMember,
+  type TextBasedChannel,
+} from 'discord.js';
+import type { Giveaway, GiveawayEntry } from '@prisma/client';
+import { prisma } from '../db/prisma.js';
+import { client } from '../bot.js';
+import { APP, COLORS, EMBED_LIMITS } from '../config/constants.js';
+import { truncateField } from '../utils/embeds.js';
+import { createLogger } from '../utils/logger.js';
+
+const log = createLogger('giveaway-service');
+
+const MIN_DURATION_MS = 10_000; // 10 seconds
+const MAX_DURATION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+const COLOR_PRESETS: Record<string, number> = {
+  gold: 0xfee75c,
+  yellow: 0xfee75c,
+  blurple: 0x5865f2,
+  blue: 0x3498db,
+  green: 0x57f287,
+  emerald: 0x2ecc71,
+  red: 0xed4245,
+  crimson: 0xe74c3c,
+  purple: 0x9b59b6,
+  pink: 0xeb459e,
+  magenta: 0xeb459e,
+  cyan: 0x00b0f4,
+  aqua: 0x1abc9c,
+  orange: 0xe67e22,
+  white: 0xffffff,
+  dark: 0x2b2d31,
+};
+
+/**
+ * Parse duration strings like "10m", "2h", "3d", "1d 12h", "30s", "1w" into milliseconds.
+ */
+export function parseGiveawayDuration(input: string): number | null {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim().toLowerCase();
+  if (!trimmed) return null;
+
+  const regex = /(\d+)\s*(w|weeks?|d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/gi;
+  let totalMs = 0;
+  let matchedChars = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(trimmed)) !== null) {
+    const val = parseInt(match[1]!, 10);
+    const unit = match[2]!.toLowerCase();
+    if (isNaN(val) || val <= 0) continue;
+    matchedChars += match[0].length;
+
+    if (unit.startsWith('w')) totalMs += val * 7 * 86_400_000;
+    else if (unit.startsWith('d')) totalMs += val * 86_400_000;
+    else if (unit.startsWith('h')) totalMs += val * 3_600_000;
+    else if (unit.startsWith('m')) totalMs += val * 60_000;
+    else if (unit.startsWith('s')) totalMs += val * 1_000;
+  }
+
+  // Ensure the entire input only consisted of valid duration tokens & whitespace
+  if (matchedChars === 0 || trimmed.replace(/\s+/g, '').length !== matchedChars - (trimmed.match(/\s+/g)?.length ? 0 : 0)) {
+    const stripped = trimmed.replace(regex, '').trim();
+    if (stripped.length > 0) return null;
+  }
+
+  if (totalMs < MIN_DURATION_MS || totalMs > MAX_DURATION_MS) {
+    return null;
+  }
+
+  return totalMs;
+}
+
+/**
+ * Parse a hex color ("#FF5733", "FF5733") or preset name ("gold", "purple", etc.) into a 24-bit integer.
+ */
+export function parseEmbedColor(input?: string | null): number | null {
+  if (!input || typeof input !== 'string') return null;
+  const cleaned = input.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  if (COLOR_PRESETS[cleaned] !== undefined) {
+    return COLOR_PRESETS[cleaned]!;
+  }
+
+  const hexMatch = cleaned.match(/^#?([0-9a-f]{6})$/i);
+  if (hexMatch && hexMatch[1]) {
+    return parseInt(hexMatch[1], 16);
+  }
+
+  return null;
+}
+
+/**
+ * Validate optional URL string for Discord embed image / thumbnail.
+ */
+export function isValidHttpUrl(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Select up to `winnerCount` unique winners from weighted entries using Fisher-Yates / weighted sampling.
+ */
+export function selectWeightedWinners(
+  entries: Array<{ userId: string; weight: number }>,
+  winnerCount: number,
+  excludeUserIds: Set<string> = new Set()
+): string[] {
+  const eligible = entries.filter((e) => !excludeUserIds.has(e.userId) && e.weight > 0);
+  if (eligible.length === 0 || winnerCount <= 0) return [];
+
+  const pool = eligible.map((e) => ({ userId: e.userId, weight: e.weight }));
+  const winners: string[] = [];
+  const target = Math.min(winnerCount, pool.length);
+
+  for (let i = 0; i < target; i++) {
+    const totalWeight = pool.reduce((sum, item) => sum + item.weight, 0);
+    let roll = Math.random() * totalWeight;
+    let chosenIdx = pool.length - 1;
+
+    for (let j = 0; j < pool.length; j++) {
+      roll -= pool[j]!.weight;
+      if (roll <= 0) {
+        chosenIdx = j;
+        break;
+      }
+    }
+
+    const [picked] = pool.splice(chosenIdx, 1);
+    if (picked) {
+      winners.push(picked.userId);
+    }
+  }
+
+  return winners;
+}
+
+export interface GiveawayWithStats extends Giveaway {
+  entriesCount: number;
+  totalTickets: number;
+}
+
+/**
+ * Build a clean, customizable Discord embed for an active, ended, or cancelled giveaway.
+ */
+export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
+  const isEnded = giveaway.status === 'ENDED';
+  const isCancelled = giveaway.status === 'CANCELLED';
+  const winners: string[] = giveaway.winnerIds ? safeParseWinnerIds(giveaway.winnerIds) : [];
+
+  const color = isCancelled
+    ? COLORS.ERROR
+    : isEnded
+    ? winners.length > 0
+      ? COLORS.SUCCESS
+      : COLORS.CHAT
+    : giveaway.embedColor ?? COLORS.INFO;
+
+  const defaultTitle = isCancelled
+    ? '🚫 GIVEAWAY CANCELLED'
+    : isEnded
+    ? '🎊 GIVEAWAY ENDED'
+    : '🎉 GIVEAWAY';
+
+  const title = truncateField(
+    isCancelled
+      ? `🚫 ${giveaway.title ? `${giveaway.title} (Cancelled)` : 'GIVEAWAY CANCELLED'}`
+      : isEnded
+      ? `🎊 ${giveaway.title ? `${giveaway.title} (Ended)` : 'GIVEAWAY ENDED'}`
+      : giveaway.title || defaultTitle,
+    EMBED_LIMITS.TITLE
+  );
+
+  const lines: string[] = [`### 🎁 ${giveaway.prize}`];
+  if (giveaway.description) {
+    lines.push('', giveaway.description);
+  }
+
+  const endsUnix = Math.floor((giveaway.endedAt ?? giveaway.endsAt).getTime() / 1000);
+  const ticketSuffix =
+    giveaway.totalTickets > giveaway.entriesCount
+      ? ` (${giveaway.totalTickets} tickets)`
+      : '';
+
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(truncateField(lines.join('\n'), EMBED_LIMITS.DESCRIPTION))
+    .addFields(
+      {
+        name: '👑 Hosted By',
+        value: `<@${giveaway.hostId}>`,
+        inline: true,
+      },
+      {
+        name: '🏆 Winners',
+        value: `**${giveaway.winnerCount}**`,
+        inline: true,
+      },
+      {
+        name: '🎟️ Entries',
+        value: `**${giveaway.entriesCount}**${ticketSuffix}`,
+        inline: true,
+      },
+      {
+        name: isEnded ? '⏱️ Ended' : isCancelled ? '⏱️ Cancelled' : '⏱️ Ends',
+        value: `<t:${endsUnix}:R> (<t:${endsUnix}:f>)`,
+        inline: false,
+      }
+    )
+    .setFooter({
+      text: truncateField(
+        giveaway.footerText
+          ? `${giveaway.footerText} • ID: ${giveaway.id}`
+          : `${APP.FOOTER} • ID: ${giveaway.id}`,
+        EMBED_LIMITS.FOOTER_TEXT
+      ),
+    })
+    .setTimestamp(giveaway.endedAt ?? giveaway.endsAt);
+
+  // Requirements / Bonus section (only shown when configured)
+  const rules: string[] = [];
+  if (giveaway.requiredRoleId) {
+    rules.push(`• **Required Role**: <@&${giveaway.requiredRoleId}>`);
+  }
+  if (giveaway.bonusRoleId) {
+    rules.push(
+      `• **Bonus Entries**: <@&${giveaway.bonusRoleId}> (+${giveaway.bonusEntries} extra ${
+        giveaway.bonusEntries === 1 ? 'entry' : 'entries'
+      })`
+    );
+  }
+  if (giveaway.minAccountAgeDays && giveaway.minAccountAgeDays > 0) {
+    rules.push(`• **Min Account Age**: ${giveaway.minAccountAgeDays} days`);
+  }
+
+  if (rules.length > 0 && !isCancelled) {
+    embed.addFields({
+      name: '📋 Entry Rules',
+      value: rules.join('\n'),
+      inline: false,
+    });
+  }
+
+  if (isEnded) {
+    embed.addFields({
+      name: winners.length === 1 ? '🥇 Winner' : '🥇 Winners',
+      value:
+        winners.length > 0
+          ? winners.map((id) => `<@${id}>`).join(', ')
+          : '*No valid entries were submitted.*',
+      inline: false,
+    });
+  }
+
+  if (isValidHttpUrl(giveaway.imageUrl)) {
+    embed.setImage(giveaway.imageUrl!);
+  }
+  if (isValidHttpUrl(giveaway.thumbnailUrl)) {
+    embed.setThumbnail(giveaway.thumbnailUrl!);
+  }
+
+  return embed;
+}
+
+/**
+ * Build interactive Enter & Participants buttons for a giveaway message.
+ */
+export function buildGiveawayComponents(giveaway: GiveawayWithStats): ActionRowBuilder<ButtonBuilder>[] {
+  const disabled = giveaway.status !== 'ACTIVE';
+  const label = `${giveaway.buttonLabel || 'Enter Giveaway'} (${giveaway.entriesCount})`;
+
+  const enterBtn = new ButtonBuilder()
+    .setCustomId(`giveaway_enter:${giveaway.id}`)
+    .setLabel(label.slice(0, 80))
+    .setStyle(disabled ? ButtonStyle.Secondary : ButtonStyle.Primary)
+    .setDisabled(disabled);
+
+  if (giveaway.buttonEmoji) {
+    try {
+      enterBtn.setEmoji(giveaway.buttonEmoji);
+    } catch {
+      enterBtn.setEmoji('🎉');
+    }
+  }
+
+  const infoBtn = new ButtonBuilder()
+    .setCustomId(`giveaway_participants:${giveaway.id}`)
+    .setLabel('Participants')
+    .setEmoji('👥')
+    .setStyle(ButtonStyle.Secondary);
+
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(enterBtn, infoBtn)];
+}
+
+function safeParseWinnerIds(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface CreateGiveawayInput {
+  guildId: string;
+  channelId: string;
+  hostId: string;
+  prize: string;
+  durationMs: number;
+  winnerCount?: number;
+  description?: string | null;
+  embedColor?: number | null;
+  title?: string | null;
+  imageUrl?: string | null;
+  thumbnailUrl?: string | null;
+  footerText?: string | null;
+  buttonLabel?: string | null;
+  buttonEmoji?: string | null;
+  requiredRoleId?: string | null;
+  bonusRoleId?: string | null;
+  bonusEntries?: number;
+  pingRoleId?: string | null;
+  minAccountAgeDays?: number | null;
+}
+
+export interface UpdateGiveawayInput {
+  prize?: string;
+  description?: string | null;
+  title?: string | null;
+  embedColor?: number | null;
+  imageUrl?: string | null;
+  thumbnailUrl?: string | null;
+  footerText?: string | null;
+  buttonLabel?: string;
+  buttonEmoji?: string;
+  winnerCount?: number;
+  addDurationMs?: number;
+}
+
+export class GiveawayService {
+  private async hydrateStats(giveaway: Giveaway): Promise<GiveawayWithStats> {
+    const entries = await prisma.giveawayEntry.findMany({
+      where: { giveawayId: giveaway.id },
+      select: { weight: true },
+    });
+    const entriesCount = entries.length;
+    const totalTickets = entries.reduce((sum, e) => sum + e.weight, 0);
+    return { ...giveaway, entriesCount, totalTickets };
+  }
+
+  public async getGiveawayWithStats(giveawayId: string): Promise<GiveawayWithStats | null> {
+    const giveaway = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!giveaway) return null;
+    return this.hydrateStats(giveaway);
+  }
+
+  public async createGiveaway(
+    input: CreateGiveawayInput,
+    channel: TextBasedChannel
+  ): Promise<GiveawayWithStats> {
+    const endsAt = new Date(Date.now() + input.durationMs);
+
+    const created = await prisma.giveaway.create({
+      data: {
+        guildId: input.guildId,
+        channelId: input.channelId,
+        hostId: input.hostId,
+        prize: input.prize,
+        description: input.description ?? null,
+        winnerCount: Math.max(1, Math.min(25, input.winnerCount ?? 1)),
+        endsAt,
+        status: 'ACTIVE',
+        embedColor: input.embedColor ?? null,
+        title: input.title ?? null,
+        imageUrl: input.imageUrl ?? null,
+        thumbnailUrl: input.thumbnailUrl ?? null,
+        footerText: input.footerText ?? null,
+        buttonLabel: input.buttonLabel?.trim() || 'Enter Giveaway',
+        buttonEmoji: input.buttonEmoji?.trim() || '🎉',
+        requiredRoleId: input.requiredRoleId ?? null,
+        bonusRoleId: input.bonusRoleId ?? null,
+        bonusEntries: Math.max(1, Math.min(20, input.bonusEntries ?? 1)),
+        pingRoleId: input.pingRoleId ?? null,
+        minAccountAgeDays: input.minAccountAgeDays ?? null,
+      },
+    });
+
+    const hydrated: GiveawayWithStats = { ...created, entriesCount: 0, totalTickets: 0 };
+    const embed = buildGiveawayEmbed(hydrated);
+    const components = buildGiveawayComponents(hydrated);
+
+    const content = input.pingRoleId ? `<@&${input.pingRoleId}>` : undefined;
+    const msg = await (channel as any).send({
+      content,
+      embeds: [embed],
+      components,
+      allowedMentions: input.pingRoleId ? { roles: [input.pingRoleId] } : { parse: [] },
+    });
+
+    const updated = await prisma.giveaway.update({
+      where: { id: created.id },
+      data: { messageId: msg.id },
+    });
+
+    log.info(
+      { giveawayId: updated.id, guildId: updated.guildId, prize: updated.prize, endsAt },
+      'Created and posted new giveaway'
+    );
+
+    return { ...updated, entriesCount: 0, totalTickets: 0 };
+  }
+
+  public async toggleEntry(
+    giveawayId: string,
+    userId: string,
+    member: GuildMember | null,
+    userCreatedAt: Date
+  ): Promise<{
+    ok: boolean;
+    action?: 'entered' | 'left';
+    weight?: number;
+    entriesCount?: number;
+    error?: string;
+  }> {
+    const giveaway = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!giveaway) {
+      return { ok: false, error: 'This giveaway no longer exists.' };
+    }
+    if (giveaway.status !== 'ACTIVE' || giveaway.endsAt.getTime() <= Date.now()) {
+      return { ok: false, error: 'This giveaway has already ended.' };
+    }
+
+    const existing = await prisma.giveawayEntry.findUnique({
+      where: { giveawayId_userId: { giveawayId, userId } },
+    });
+
+    if (existing) {
+      await prisma.giveawayEntry.delete({ where: { id: existing.id } });
+      const hydrated = await this.hydrateStats(giveaway);
+      await this.syncMessage(hydrated);
+      return { ok: true, action: 'left', entriesCount: hydrated.entriesCount };
+    }
+
+    // Validate entry requirements
+    if (giveaway.requiredRoleId) {
+      const hasReq = member?.roles?.cache?.has(giveaway.requiredRoleId) ?? false;
+      if (!hasReq) {
+        return {
+          ok: false,
+          error: `You need the <@&${giveaway.requiredRoleId}> role to enter this giveaway.`,
+        };
+      }
+    }
+
+    if (giveaway.minAccountAgeDays && giveaway.minAccountAgeDays > 0) {
+      const ageDays = (Date.now() - userCreatedAt.getTime()) / 86_400_000;
+      if (ageDays < giveaway.minAccountAgeDays) {
+        return {
+          ok: false,
+          error: `Your Discord account must be at least **${giveaway.minAccountAgeDays} days** old to enter.`,
+        };
+      }
+    }
+
+    let weight = 1;
+    if (giveaway.bonusRoleId && member?.roles?.cache?.has(giveaway.bonusRoleId)) {
+      weight += Math.max(1, giveaway.bonusEntries);
+    }
+
+    await prisma.giveawayEntry.create({
+      data: { giveawayId, userId, weight },
+    });
+
+    const hydrated = await this.hydrateStats(giveaway);
+    await this.syncMessage(hydrated);
+
+    return { ok: true, action: 'entered', weight, entriesCount: hydrated.entriesCount };
+  }
+
+  public async editGiveaway(
+    giveawayId: string,
+    updates: UpdateGiveawayInput
+  ): Promise<GiveawayWithStats | null> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return null;
+
+    const data: Record<string, any> = {};
+    if (updates.prize !== undefined) data.prize = updates.prize;
+    if (updates.description !== undefined) data.description = updates.description;
+    if (updates.title !== undefined) data.title = updates.title;
+    if (updates.embedColor !== undefined) data.embedColor = updates.embedColor;
+    if (updates.imageUrl !== undefined) data.imageUrl = updates.imageUrl;
+    if (updates.thumbnailUrl !== undefined) data.thumbnailUrl = updates.thumbnailUrl;
+    if (updates.footerText !== undefined) data.footerText = updates.footerText;
+    if (updates.buttonLabel !== undefined) data.buttonLabel = updates.buttonLabel;
+    if (updates.buttonEmoji !== undefined) data.buttonEmoji = updates.buttonEmoji;
+    if (updates.winnerCount !== undefined) {
+      data.winnerCount = Math.max(1, Math.min(25, updates.winnerCount));
+    }
+    if (updates.addDurationMs !== undefined && existing.status === 'ACTIVE') {
+      const baseTime = Math.max(Date.now(), existing.endsAt.getTime());
+      data.endsAt = new Date(baseTime + updates.addDurationMs);
+    }
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data,
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    return hydrated;
+  }
+
+  public async endGiveaway(giveawayId: string): Promise<{
+    giveaway: GiveawayWithStats | null;
+    winners: string[];
+  }> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return { giveaway: null, winners: [] };
+
+    if (existing.status === 'ENDED') {
+      const hydrated = await this.hydrateStats(existing);
+      return {
+        giveaway: hydrated,
+        winners: existing.winnerIds ? safeParseWinnerIds(existing.winnerIds) : [],
+      };
+    }
+
+    const entries: GiveawayEntry[] = await prisma.giveawayEntry.findMany({
+      where: { giveawayId },
+    });
+
+    const winners = selectWeightedWinners(entries, existing.winnerCount);
+    const endedAt = new Date();
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        status: 'ENDED',
+        endedAt,
+        winnerIds: JSON.stringify(winners),
+      },
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    await this.announceWinners(hydrated, winners, false);
+
+    log.info({ giveawayId, winnersCount: winners.length }, 'Giveaway ended');
+    return { giveaway: hydrated, winners };
+  }
+
+  public async rerollGiveaway(
+    giveawayId: string,
+    count?: number
+  ): Promise<{
+    ok: boolean;
+    winners: string[];
+    giveaway?: GiveawayWithStats;
+    error?: string;
+  }> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) {
+      return { ok: false, winners: [], error: 'Giveaway not found.' };
+    }
+    if (existing.status !== 'ENDED') {
+      return { ok: false, winners: [], error: 'You can only reroll an ended giveaway.' };
+    }
+
+    const entries = await prisma.giveawayEntry.findMany({ where: { giveawayId } });
+    if (entries.length === 0) {
+      return { ok: false, winners: [], error: 'No entries exist for this giveaway.' };
+    }
+
+    const previousWinners = new Set(existing.winnerIds ? safeParseWinnerIds(existing.winnerIds) : []);
+    const targetCount = Math.max(1, Math.min(25, count ?? existing.winnerCount));
+
+    let newWinners = selectWeightedWinners(entries, targetCount, previousWinners);
+    if (newWinners.length === 0) {
+      // Fallback to all entries if everyone already won previously
+      newWinners = selectWeightedWinners(entries, targetCount);
+    }
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: { winnerIds: JSON.stringify(newWinners) },
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    await this.announceWinners(hydrated, newWinners, true);
+
+    return { ok: true, winners: newWinners, giveaway: hydrated };
+  }
+
+  public async cancelGiveaway(giveawayId: string): Promise<GiveawayWithStats | null> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return null;
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        status: 'CANCELLED',
+        endedAt: new Date(),
+      },
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    return hydrated;
+  }
+
+  public async processExpiredGiveaways(): Promise<number> {
+    const due = await prisma.giveaway.findMany({
+      where: {
+        status: 'ACTIVE',
+        endsAt: { lte: new Date() },
+      },
+    });
+
+    for (const g of due) {
+      try {
+        await this.endGiveaway(g.id);
+      } catch (err: any) {
+        log.error({ giveawayId: g.id, err: err?.message }, 'Failed to auto-end expired giveaway');
+      }
+    }
+
+    return due.length;
+  }
+
+  public async syncMessage(giveaway: GiveawayWithStats): Promise<void> {
+    if (!giveaway.messageId) return;
+
+    try {
+      const channel = await client.channels.fetch(giveaway.channelId);
+      if (!channel || !channel.isTextBased() || !('messages' in channel)) return;
+
+      const msg = await (channel as any).messages.fetch(giveaway.messageId);
+      if (!msg) return;
+
+      await msg.edit({
+        embeds: [buildGiveawayEmbed(giveaway)],
+        components: buildGiveawayComponents(giveaway),
+      });
+    } catch (err: any) {
+      log.debug({ giveawayId: giveaway.id, err: err?.message }, 'Could not sync giveaway message');
+    }
+  }
+
+  private async announceWinners(
+    giveaway: GiveawayWithStats,
+    winners: string[],
+    isReroll: boolean
+  ): Promise<void> {
+    try {
+      const channel = await client.channels.fetch(giveaway.channelId);
+      if (!channel || !channel.isTextBased() || !('send' in channel)) return;
+
+      const prefix = isReroll ? '🎲 **Giveaway Rerolled!**' : '🎉 **Congratulations!**';
+      const msgLink = giveaway.messageId
+        ? `https://discord.com/channels/${giveaway.guildId}/${giveaway.channelId}/${giveaway.messageId}`
+        : null;
+
+      if (winners.length === 0) {
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.CHAT)
+          .setTitle('🎊 Giveaway Ended')
+          .setDescription(
+            `No valid entries were submitted for **${giveaway.prize}**.` +
+              (msgLink ? `\n[Jump to Giveaway](${msgLink})` : '')
+          )
+          .setTimestamp();
+
+        await (channel as any).send({ embeds: [embed] });
+        return;
+      }
+
+      const mentions = winners.map((id) => `<@${id}>`).join(', ');
+      const embed = new EmbedBuilder()
+        .setColor(giveaway.embedColor ?? COLORS.SUCCESS)
+        .setTitle(isReroll ? '🎲 Giveaway Rerolled!' : '🏆 Giveaway Winners!')
+        .setDescription(
+          `${prefix}\n` +
+            `**Prize**: ${giveaway.prize}\n` +
+            `**${winners.length === 1 ? 'Winner' : 'Winners'}**: ${mentions}\n` +
+            `**Hosted By**: <@${giveaway.hostId}>` +
+            (msgLink ? `\n\n[Jump to Giveaway](${msgLink})` : '')
+        )
+        .setFooter({ text: `Giveaway ID: ${giveaway.id}` })
+        .setTimestamp();
+
+      await (channel as any).send({
+        content: mentions,
+        embeds: [embed],
+        allowedMentions: { users: winners },
+      });
+    } catch (err: any) {
+      log.warn({ giveawayId: giveaway.id, err: err?.message }, 'Failed to send giveaway winner announcement');
+    }
+  }
+}
+
+export const giveawayService = new GiveawayService();

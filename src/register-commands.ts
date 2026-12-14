@@ -28,6 +28,7 @@ import { alertsCommand } from './commands/admin/alerts.js';
 import { trackingCommand } from './commands/admin/tracking.js';
 import { serverStatsCommand } from './commands/admin/serverStats.js';
 import { auctionFeedCommand } from './commands/admin/auctionFeed.js';
+import { giveawayCommand } from './commands/admin/giveaway.js';
 
 // Owner commands
 import { ownerCommand } from './commands/owner/owner.js';
@@ -71,6 +72,7 @@ const allCommands = [
   trackingCommand,
   serverStatsCommand,
   auctionFeedCommand,
+  giveawayCommand,
   ownerCommand,
   updateLogsCommand,
   ownerAccountCommand,

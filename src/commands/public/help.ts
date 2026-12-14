@@ -73,7 +73,8 @@ export const helpCommand: CommandModule = {
           '`/config <view|channel|roles|alerts|chat>` — Server alerts configuration\n' +
           '`/alerts test <category>` — Send test notification to verify channels/roles\n' +
           '`/tracking settings` — View guild player tracking limits\n' +
-          '`/server stats` — View server & bot performance metrics',
+          '`/server stats` — View server & bot performance metrics\n' +
+          '`/giveaway <create|edit|customize|end|reroll|cancel|list|info>` — Customizable giveaways',
         inline: false,
       });
     }

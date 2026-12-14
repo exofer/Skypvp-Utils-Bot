@@ -382,3 +382,58 @@ model PublicCommandSettings {
 
   @@index([guildId])
 }
+
+model Giveaway {
+  id                String   @id @default(cuid())
+  guildId           String
+  channelId         String
+  messageId         String?
+  hostId            String
+  prize             String
+  description       String?
+  winnerCount       Int      @default(1)
+  endsAt            DateTime
+  endedAt           DateTime?
+  status            String   @default("ACTIVE")
+
+  // Embed & button customization
+  embedColor        Int?
+  title             String?
+  imageUrl          String?
+  thumbnailUrl      String?
+  footerText        String?
+  buttonLabel       String   @default("Enter Giveaway")
+  buttonEmoji       String   @default("🎉")
+
+  // Entry rules & bonuses
+  requiredRoleId    String?
+  bonusRoleId       String?
+  bonusEntries      Int      @default(1)
+  pingRoleId        String?
+  minAccountAgeDays Int?
+
+  // Winner Discord IDs as JSON array
+  winnerIds         String?
+
+  entries           GiveawayEntry[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([guildId])
+  @@index([status, endsAt])
+  @@index([messageId])
+}
+
+model GiveawayEntry {
+  id         String   @id @default(cuid())
+  giveawayId String
+  giveaway   Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  userId     String
+  weight     Int      @default(1)
+
+  createdAt DateTime @default(now())
+
+  @@unique([giveawayId, userId])
+  @@index([giveawayId])
+}

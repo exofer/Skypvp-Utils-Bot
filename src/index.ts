@@ -1,5 +1,10 @@
 import { env } from './config/env.js';
-import { client, registerCommand } from './bot.js';
+import {
+  client,
+  registerCommand,
+  registerButtonHandler,
+  registerModalHandler,
+} from './bot.js';
 import { prisma } from './db/prisma.js';
 import { redis } from './utils/redis.js';
 import { createLogger } from './utils/logger.js';
@@ -15,12 +20,14 @@ import {
   kothMonitorQueue,
   strongholdMonitorQueue,
   outpostMonitorQueue,
+  giveawayMonitorQueue,
 } from './jobs/queues.js';
 import { POLLING_INTERVALS } from './config/constants.js';
 
 // Import all background job processors
 import { processPlayerPolling } from './jobs/player-polling.js';
 import { processAuctionPolling } from './jobs/auction-polling.js';
+import { processGiveawayMonitor } from './jobs/giveaway-monitor.js';
 import {
   processEventMonitor,
   processKothMonitor,
@@ -51,6 +58,12 @@ import { alertsCommand } from './commands/admin/alerts.js';
 import { trackingCommand } from './commands/admin/tracking.js';
 import { serverStatsCommand } from './commands/admin/serverStats.js';
 import { auctionFeedCommand } from './commands/admin/auctionFeed.js';
+import {
+  giveawayCommand,
+  giveawayEnterButton,
+  giveawayParticipantsButton,
+  giveawayCustomizeModal,
+} from './commands/admin/giveaway.js';
 import { ownerCommand } from './commands/owner/owner.js';
 import { updateLogsCommand } from './commands/owner/updatelogs.js';
 import { ownerAccountCommand } from './commands/owner/account.js';
@@ -114,6 +127,7 @@ async function bootstrap() {
     trackingCommand,
     serverStatsCommand,
     auctionFeedCommand,
+    giveawayCommand,
     ownerCommand,
     updateLogsCommand,
     ownerAccountCommand,
@@ -133,6 +147,9 @@ async function bootstrap() {
   for (const cmd of allCommands) {
     registerCommand(cmd);
   }
+  registerButtonHandler(giveawayEnterButton);
+  registerButtonHandler(giveawayParticipantsButton);
+  registerModalHandler(giveawayCustomizeModal);
   log.info({ count: allCommands.length }, 'Loaded slash commands into memory');
 
   // 4. Start BullMQ background workers
@@ -143,6 +160,7 @@ async function bootstrap() {
     kothMonitor: processKothMonitor,
     strongholdMonitor: processStrongholdMonitor,
     outpostMonitor: processOutpostMonitor,
+    giveawayMonitor: processGiveawayMonitor,
   });
 
   // 5. Schedule recurring background jobs
@@ -180,6 +198,12 @@ async function bootstrap() {
     'outpost-monitor-scheduler',
     { every: POLLING_INTERVALS.OUTPOST },
     { name: 'monitor-outposts' }
+  );
+
+  await giveawayMonitorQueue.upsertJobScheduler(
+    'giveaway-monitor-scheduler',
+    { every: 10_000 },
+    { name: 'monitor-giveaways' }
   );
 
   log.info('Scheduled recurring BullMQ background jobs');
