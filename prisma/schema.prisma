@@ -407,8 +407,10 @@ model Giveaway {
 
   // Entry rules & bonuses
   requiredRoleId    String?
+  excludedRoleIds   String?
   bonusRoleId       String?
   bonusEntries      Int      @default(1)
+  bonusRolesJson    String?
   pingRoleId        String?
   minAccountAgeDays Int?
 

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   parseGiveawayDuration,
   parseEmbedColor,
+  parseRoleIdsInput,
+  parseBonusRolesInput,
   selectWeightedWinners,
   buildGiveawayEmbed,
   buildGiveawayComponents,
@@ -31,8 +33,10 @@ function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayW
     buttonLabel: 'Enter Giveaway',
     buttonEmoji: '🎉',
     requiredRoleId: null,
+    excludedRoleIds: null,
     bonusRoleId: null,
     bonusEntries: 1,
+    bonusRolesJson: null,
     pingRoleId: null,
     minAccountAgeDays: null,
     winnerIds: null,
@@ -66,6 +70,23 @@ describe('Giveaway Duration & Color Parsing', () => {
     expect(parseEmbedColor('gold')).toBe(0xfee75c);
     expect(parseEmbedColor('PURPLE')).toBe(0x9b59b6);
     expect(parseEmbedColor('notacolor')).toBeNull();
+  });
+
+  it('parses single and multiple excluded role IDs and bonus role rules', () => {
+    expect(parseRoleIdsInput('<@&111111111111111111> <@&222222222222222222>, 111111111111111111')).toEqual([
+      '111111111111111111',
+      '222222222222222222',
+    ]);
+
+    expect(parseBonusRolesInput('<@&111111111111111111>:2 <@&222222222222222222>:5', 1)).toEqual([
+      { roleId: '111111111111111111', entries: 2 },
+      { roleId: '222222222222222222', entries: 5 },
+    ]);
+
+    expect(parseBonusRolesInput('<@&111111111111111111>, 222222222222222222', 3)).toEqual([
+      { roleId: '111111111111111111', entries: 3 },
+      { roleId: '222222222222222222', entries: 3 },
+    ]);
   });
 });
 
@@ -102,11 +123,14 @@ describe('Giveaway Embed & Button Customization', () => {
       thumbnailUrl: 'https://example.com/thumb.png',
       footerText: 'SkyPvP Events',
       requiredRoleId: 'role_req',
-      bonusRoleId: 'role_vip',
-      bonusEntries: 2,
+      excludedRoleIds: JSON.stringify(['role_excl1', 'role_excl2']),
+      bonusRolesJson: JSON.stringify([
+        { roleId: 'role_vip', entries: 2 },
+        { roleId: 'role_mvp', entries: 5 },
+      ]),
       minAccountAgeDays: 14,
       entriesCount: 10,
-      totalTickets: 14,
+      totalTickets: 24,
     });
 
     const embed = buildGiveawayEmbed(g).toJSON();
@@ -119,9 +143,16 @@ describe('Giveaway Embed & Button Customization', () => {
     expect(embed.footer?.text).toContain('SkyPvP Events');
     expect(embed.footer?.text).toContain(g.id);
 
+    const entriesField = embed.fields?.find((f) => f.name.includes('Entries'));
+    expect(entriesField?.value).toBe('**10**');
+    expect(entriesField?.value).not.toContain('tickets');
+
     const rulesField = embed.fields?.find((f) => f.name.includes('Entry Rules'));
     expect(rulesField?.value).toContain('<@&role_req>');
-    expect(rulesField?.value).toContain('<@&role_vip>');
+    expect(rulesField?.value).toContain('<@&role_excl1>');
+    expect(rulesField?.value).toContain('<@&role_excl2>');
+    expect(rulesField?.value).toContain('<@&role_vip> (+2 extra)');
+    expect(rulesField?.value).toContain('<@&role_mvp> (+5 extra)');
     expect(rulesField?.value).toContain('14 days');
 
     const rows = buildGiveawayComponents(g);
@@ -153,7 +184,18 @@ describe('Giveaway Embed & Button Customization', () => {
     expect(giveawayCommand.permission).toBe(PermissionLevel.ADMIN);
     const subNames = json.options?.map((o: any) => o.name) || [];
     expect(subNames).toEqual(
-      expect.arrayContaining(['create', 'edit', 'customize', 'end', 'reroll', 'cancel', 'list', 'info'])
+      expect.arrayContaining([
+        'create',
+        'edit',
+        'customize',
+        'end',
+        'reroll',
+        'cancel',
+        'list',
+        'info',
+        'exclude-role',
+        'bonus-role',
+      ])
     );
   });
 });

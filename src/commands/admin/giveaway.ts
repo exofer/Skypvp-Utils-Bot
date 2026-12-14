@@ -22,6 +22,10 @@ import {
   parseGiveawayDuration,
   parseEmbedColor,
   isValidHttpUrl,
+  parseRoleIdsInput,
+  parseBonusRolesInput,
+  getExcludedRoleIds,
+  getBonusRoleRules,
 } from '../../services/giveaway.js';
 import { prisma } from '../../db/prisma.js';
 import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
@@ -77,10 +81,19 @@ export const giveawayCommand: CommandModule = {
           opt.setName('required_role').setDescription('Role required to enter the giveaway')
         )
         .addRoleOption((opt) =>
+          opt.setName('excluded_role').setDescription('Role excluded from entering the giveaway')
+        )
+        .addStringOption((opt) =>
+          opt.setName('excluded_roles').setDescription('Multiple excluded roles (@Role1 @Role2 or IDs)')
+        )
+        .addRoleOption((opt) =>
           opt.setName('bonus_role').setDescription('Role that grants extra giveaway entries')
         )
         .addIntegerOption((opt) =>
           opt.setName('bonus_entries').setDescription('Extra entries for bonus_role (1-20, default 1)').setMinValue(1).setMaxValue(20)
+        )
+        .addStringOption((opt) =>
+          opt.setName('bonus_roles').setDescription('Multiple bonus roles (e.g. @VIP:2 @MVP:5 or @VIP @MVP)')
         )
         .addIntegerOption((opt) =>
           opt.setName('min_account_age').setDescription('Minimum Discord account age in days').setMinValue(1).setMaxValue(3650)
@@ -174,6 +187,53 @@ export const giveawayCommand: CommandModule = {
         .setDescription('Inspect details and customization settings of a giveaway')
         .addStringOption((opt) =>
           opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('exclude-role')
+        .setDescription('Add, remove, or clear excluded roles on a giveaway')
+        .addStringOption((opt) =>
+          opt
+            .setName('action')
+            .setDescription('Action to perform')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Add role', value: 'add' },
+              { name: 'Remove role', value: 'remove' },
+              { name: 'Clear all', value: 'clear' }
+            )
+        )
+        .addStringOption((opt) =>
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+        )
+        .addRoleOption((opt) =>
+          opt.setName('role').setDescription('Role to exclude or unexclude')
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('bonus-role')
+        .setDescription('Add, remove, or clear bonus entry roles on a giveaway')
+        .addStringOption((opt) =>
+          opt
+            .setName('action')
+            .setDescription('Action to perform')
+            .setRequired(true)
+            .addChoices(
+              { name: 'Add / update role', value: 'add' },
+              { name: 'Remove role', value: 'remove' },
+              { name: 'Clear all', value: 'clear' }
+            )
+        )
+        .addStringOption((opt) =>
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+        )
+        .addRoleOption((opt) =>
+          opt.setName('role').setDescription('Role to grant bonus entries')
+        )
+        .addIntegerOption((opt) =>
+          opt.setName('entries').setDescription('Extra entries to grant (1-20, default 1)').setMinValue(1).setMaxValue(20)
         )
     ),
   permission: PermissionLevel.ADMIN,
@@ -315,6 +375,18 @@ export const giveawayCommand: CommandModule = {
         return;
       }
 
+      const excludedSingle = interaction.options.getRole('excluded_role')?.id;
+      const excludedMulti = parseRoleIdsInput(interaction.options.getString('excluded_roles'));
+      const excludedRoleIds = Array.from(
+        new Set([...(excludedSingle ? [excludedSingle] : []), ...excludedMulti])
+      );
+
+      const defaultBonusEntries = interaction.options.getInteger('bonus_entries') ?? 1;
+      const bonusRoles = parseBonusRolesInput(
+        interaction.options.getString('bonus_roles'),
+        defaultBonusEntries
+      );
+
       const giveaway = await giveawayService.createGiveaway(
         {
           guildId: interaction.guildId,
@@ -332,8 +404,10 @@ export const giveawayCommand: CommandModule = {
           buttonLabel: interaction.options.getString('button_label'),
           buttonEmoji: interaction.options.getString('button_emoji'),
           requiredRoleId: interaction.options.getRole('required_role')?.id ?? null,
+          excludedRoleIds,
           bonusRoleId: interaction.options.getRole('bonus_role')?.id ?? null,
-          bonusEntries: interaction.options.getInteger('bonus_entries') ?? 1,
+          bonusEntries: defaultBonusEntries,
+          bonusRoles,
           minAccountAgeDays: interaction.options.getInteger('min_account_age'),
           pingRoleId: interaction.options.getRole('ping_role')?.id ?? null,
         },
@@ -548,6 +622,8 @@ export const giveawayCommand: CommandModule = {
 
       const hexStr = g.embedColor !== null ? `#${g.embedColor.toString(16).padStart(6, '0')}` : 'Default';
       const ts = Math.floor((g.endedAt ?? g.endsAt).getTime() / 1000);
+      const excludedRoles = getExcludedRoleIds(g);
+      const bonusRules = getBonusRoleRules(g);
       const embed = infoEmbed(
         `Giveaway Info: ${g.prize}`,
         `**ID**: \`${g.id}\`\n` +
@@ -555,18 +631,84 @@ export const giveawayCommand: CommandModule = {
           `**Host**: <@${g.hostId}>\n` +
           `**Channel**: <#${g.channelId}>\n` +
           `**Winners**: ${g.winnerCount}\n` +
-          `**Entries**: ${g.entriesCount} (${g.totalTickets} total tickets)\n` +
+          `**Entries**: ${g.entriesCount}\n` +
           `**Ends / Ended**: <t:${ts}:R> (<t:${ts}:f>)\n\n` +
           `**Customization**\n` +
           `• Title: \`${g.title || '🎉 GIVEAWAY'}\`\n` +
           `• Color: \`${hexStr}\`\n` +
           `• Button: ${g.buttonEmoji} \`${g.buttonLabel}\`\n` +
           `• Required Role: ${g.requiredRoleId ? `<@&${g.requiredRoleId}>` : 'None'}\n` +
-          `• Bonus Role: ${g.bonusRoleId ? `<@&${g.bonusRoleId}> (+${g.bonusEntries})` : 'None'}\n` +
+          `• Excluded Roles: ${excludedRoles.length > 0 ? excludedRoles.map((id) => `<@&${id}>`).join(', ') : 'None'}\n` +
+          `• Bonus Roles: ${bonusRules.length > 0 ? bonusRules.map((r) => `<@&${r.roleId}> (+${r.entries})`).join(', ') : 'None'}\n` +
           `• Min Account Age: ${g.minAccountAgeDays ? `${g.minAccountAgeDays} days` : 'None'}`
       );
 
       await interaction.editReply({ embeds: [embed] });
+    } else if (sub === 'exclude-role') {
+      const action = interaction.options.getString('action', true) as 'add' | 'remove' | 'clear';
+      const giveawayId = interaction.options.getString('giveaway_id', true).trim();
+      const role = interaction.options.getRole('role');
+
+      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
+      if (!existing || existing.guildId !== interaction.guildId) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
+        });
+        return;
+      }
+
+      if (action !== 'clear' && !role) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Role Required', 'Please specify a `role` to add or remove.')],
+        });
+        return;
+      }
+
+      const updated = await giveawayService.updateExcludedRoles(giveawayId, action, role?.id);
+      const list = updated ? getExcludedRoleIds(updated) : [];
+      await interaction.editReply({
+        embeds: [
+          successEmbed(
+            'Excluded Roles Updated',
+            list.length > 0
+              ? `Current excluded roles: ${list.map((id) => `<@&${id}>`).join(', ')}`
+              : 'All excluded roles have been cleared.'
+          ),
+        ],
+      });
+    } else if (sub === 'bonus-role') {
+      const action = interaction.options.getString('action', true) as 'add' | 'remove' | 'clear';
+      const giveawayId = interaction.options.getString('giveaway_id', true).trim();
+      const role = interaction.options.getRole('role');
+      const entries = interaction.options.getInteger('entries') ?? 1;
+
+      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
+      if (!existing || existing.guildId !== interaction.guildId) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
+        });
+        return;
+      }
+
+      if (action !== 'clear' && !role) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Role Required', 'Please specify a `role` to add or remove.')],
+        });
+        return;
+      }
+
+      const updated = await giveawayService.updateBonusRoles(giveawayId, action, role?.id, entries);
+      const rules = updated ? getBonusRoleRules(updated) : [];
+      await interaction.editReply({
+        embeds: [
+          successEmbed(
+            'Bonus Roles Updated',
+            rules.length > 0
+              ? `Current bonus roles: ${rules.map((r) => `<@&${r.roleId}> (+${r.entries})`).join(', ')}`
+              : 'All bonus roles have been cleared.'
+          ),
+        ],
+      });
     }
   },
 };
@@ -593,15 +735,11 @@ export const giveawayEnterButton: ButtonHandler = {
     }
 
     if (res.action === 'entered') {
-      const ticketNote =
-        res.weight && res.weight > 1
-          ? ` with **${res.weight} tickets** (bonus role applied!)`
-          : '';
       await interaction.editReply({
         embeds: [
           successEmbed(
             'Entry Confirmed!',
-            `You have entered the giveaway${ticketNote}.\nTotal participants: **${res.entriesCount}**.\n\n*Click the button again if you want to leave.*`
+            `You have entered the giveaway.\nTotal participants: **${res.entriesCount}**.\n\n*Click the button again if you want to leave.*`
           ),
         ],
       });
@@ -646,15 +784,14 @@ export const giveawayParticipantsButton: ButtonHandler = {
     const recentList =
       recentEntries.length > 0
         ? recentEntries
-            .map((e) => `• <@${e.userId}>${e.weight > 1 ? ` (${e.weight} tickets)` : ''}`)
+            .map((e) => `• <@${e.userId}>`)
             .join('\n')
         : '*No participants yet. Be the first to enter!*';
 
     const embed = infoEmbed(
       `Participants: ${g.prize}`,
       `**Total Entrants**: ${g.entriesCount}\n` +
-        `**Total Tickets**: ${g.totalTickets}\n` +
-        `**Your Status**: ${myEntry ? `✅ Entered (${myEntry.weight} ${myEntry.weight === 1 ? 'ticket' : 'tickets'})` : '❌ Not entered'}\n\n` +
+        `**Your Status**: ${myEntry ? '✅ Entered' : '❌ Not entered'}\n\n` +
         `**Recent Entrants**:\n${recentList}`
     );
 

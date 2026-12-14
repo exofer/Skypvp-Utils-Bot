@@ -109,6 +109,90 @@ export function isValidHttpUrl(url?: string | null): boolean {
   }
 }
 
+export interface BonusRoleRule {
+  roleId: string;
+  entries: number;
+}
+
+/**
+ * Parse a string of role mentions or IDs (e.g. "<@&123> <@&456>" or "123, 456") into unique role IDs.
+ */
+export function parseRoleIdsInput(raw?: string | null): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const matches = raw.matchAll(/\b(\d{17,20})\b/g);
+  for (const m of matches) {
+    const id = m[1]!;
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Parse bonus role rules like "<@&123>:2, <@&456>:5" or "<@&123> <@&456>" (uses defaultEntries).
+ */
+export function parseBonusRolesInput(raw?: string | null, defaultEntries = 1): BonusRoleRule[] {
+  if (!raw || typeof raw !== 'string') return [];
+  const rules: BonusRoleRule[] = [];
+  const seen = new Set<string>();
+  const fallback = Math.max(1, Math.min(20, defaultEntries));
+
+  // Split by comma or whitespace, keeping "role:count" pairs intact
+  const tokens = raw.split(/[\s,]+/).filter(Boolean);
+  for (const token of tokens) {
+    const match = token.match(/(\d{17,20})>?[:=]?(\d+)?/);
+    if (!match || !match[1]) continue;
+    const roleId = match[1];
+    if (seen.has(roleId)) continue;
+    seen.add(roleId);
+
+    const parsedCount = match[2] ? parseInt(match[2], 10) : fallback;
+    const entries = isNaN(parsedCount) ? fallback : Math.max(1, Math.min(20, parsedCount));
+    rules.push({ roleId, entries });
+  }
+
+  return rules;
+}
+
+export function getExcludedRoleIds(giveaway: Pick<Giveaway, 'excludedRoleIds'>): string[] {
+  if (!giveaway.excludedRoleIds) return [];
+  try {
+    const parsed = JSON.parse(giveaway.excludedRoleIds);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getBonusRoleRules(
+  giveaway: Pick<Giveaway, 'bonusRoleId' | 'bonusEntries' | 'bonusRolesJson'>
+): BonusRoleRule[] {
+  const map = new Map<string, number>();
+
+  if (giveaway.bonusRolesJson) {
+    try {
+      const parsed = JSON.parse(giveaway.bonusRolesJson);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.roleId === 'string' && typeof item.entries === 'number') {
+            map.set(item.roleId, Math.max(1, Math.min(20, item.entries)));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  if (giveaway.bonusRoleId && !map.has(giveaway.bonusRoleId)) {
+    map.set(giveaway.bonusRoleId, Math.max(1, Math.min(20, giveaway.bonusEntries || 1)));
+  }
+
+  return Array.from(map.entries()).map(([roleId, entries]) => ({ roleId, entries }));
+}
+
 /**
  * Select up to `winnerCount` unique winners from weighted entries using Fisher-Yates / weighted sampling.
  */
@@ -188,10 +272,6 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
   }
 
   const endsUnix = Math.floor((giveaway.endedAt ?? giveaway.endsAt).getTime() / 1000);
-  const ticketSuffix =
-    giveaway.totalTickets > giveaway.entriesCount
-      ? ` (${giveaway.totalTickets} tickets)`
-      : '';
 
   const embed = new EmbedBuilder()
     .setColor(color)
@@ -210,7 +290,7 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
       },
       {
         name: '🎟️ Entries',
-        value: `**${giveaway.entriesCount}**${ticketSuffix}`,
+        value: `**${giveaway.entriesCount}**`,
         inline: true,
       },
       {
@@ -234,12 +314,16 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
   if (giveaway.requiredRoleId) {
     rules.push(`• **Required Role**: <@&${giveaway.requiredRoleId}>`);
   }
-  if (giveaway.bonusRoleId) {
-    rules.push(
-      `• **Bonus Entries**: <@&${giveaway.bonusRoleId}> (+${giveaway.bonusEntries} extra ${
-        giveaway.bonusEntries === 1 ? 'entry' : 'entries'
-      })`
-    );
+  const excludedRoles = getExcludedRoleIds(giveaway);
+  if (excludedRoles.length > 0) {
+    rules.push(`• **Excluded ${excludedRoles.length === 1 ? 'Role' : 'Roles'}**: ${excludedRoles.map((id) => `<@&${id}>`).join(', ')}`);
+  }
+  const bonusRules = getBonusRoleRules(giveaway);
+  if (bonusRules.length > 0) {
+    const bonusText = bonusRules
+      .map((r) => `<@&${r.roleId}> (+${r.entries} extra)`)
+      .join(', ');
+    rules.push(`• **Bonus Entries**: ${bonusText}`);
   }
   if (giveaway.minAccountAgeDays && giveaway.minAccountAgeDays > 0) {
     rules.push(`• **Min Account Age**: ${giveaway.minAccountAgeDays} days`);
@@ -329,8 +413,10 @@ export interface CreateGiveawayInput {
   buttonLabel?: string | null;
   buttonEmoji?: string | null;
   requiredRoleId?: string | null;
+  excludedRoleIds?: string[];
   bonusRoleId?: string | null;
   bonusEntries?: number;
+  bonusRoles?: BonusRoleRule[];
   pingRoleId?: string | null;
   minAccountAgeDays?: number | null;
 }
@@ -372,6 +458,21 @@ export class GiveawayService {
   ): Promise<GiveawayWithStats> {
     const endsAt = new Date(Date.now() + input.durationMs);
 
+    const excludedRoleIds = input.excludedRoleIds && input.excludedRoleIds.length > 0
+      ? JSON.stringify(Array.from(new Set(input.excludedRoleIds)))
+      : null;
+
+    const mergedBonusMap = new Map<string, number>();
+    if (input.bonusRoleId) {
+      mergedBonusMap.set(input.bonusRoleId, Math.max(1, Math.min(20, input.bonusEntries ?? 1)));
+    }
+    if (input.bonusRoles) {
+      for (const r of input.bonusRoles) {
+        mergedBonusMap.set(r.roleId, Math.max(1, Math.min(20, r.entries)));
+      }
+    }
+    const mergedBonusList = Array.from(mergedBonusMap.entries()).map(([roleId, entries]) => ({ roleId, entries }));
+
     const created = await prisma.giveaway.create({
       data: {
         guildId: input.guildId,
@@ -390,8 +491,10 @@ export class GiveawayService {
         buttonLabel: input.buttonLabel?.trim() || 'Enter Giveaway',
         buttonEmoji: input.buttonEmoji?.trim() || '🎉',
         requiredRoleId: input.requiredRoleId ?? null,
-        bonusRoleId: input.bonusRoleId ?? null,
-        bonusEntries: Math.max(1, Math.min(20, input.bonusEntries ?? 1)),
+        excludedRoleIds,
+        bonusRoleId: mergedBonusList[0]?.roleId ?? null,
+        bonusEntries: mergedBonusList[0]?.entries ?? Math.max(1, Math.min(20, input.bonusEntries ?? 1)),
+        bonusRolesJson: mergedBonusList.length > 0 ? JSON.stringify(mergedBonusList) : null,
         pingRoleId: input.pingRoleId ?? null,
         minAccountAgeDays: input.minAccountAgeDays ?? null,
       },
@@ -454,6 +557,17 @@ export class GiveawayService {
     }
 
     // Validate entry requirements
+    const excludedRoles = getExcludedRoleIds(giveaway);
+    if (excludedRoles.length > 0 && member?.roles?.cache) {
+      const matchedExcluded = excludedRoles.find((id) => member.roles.cache.has(id));
+      if (matchedExcluded) {
+        return {
+          ok: false,
+          error: `Users with the <@&${matchedExcluded}> role are excluded from entering this giveaway.`,
+        };
+      }
+    }
+
     if (giveaway.requiredRoleId) {
       const hasReq = member?.roles?.cache?.has(giveaway.requiredRoleId) ?? false;
       if (!hasReq) {
@@ -475,8 +589,13 @@ export class GiveawayService {
     }
 
     let weight = 1;
-    if (giveaway.bonusRoleId && member?.roles?.cache?.has(giveaway.bonusRoleId)) {
-      weight += Math.max(1, giveaway.bonusEntries);
+    const bonusRules = getBonusRoleRules(giveaway);
+    if (bonusRules.length > 0 && member?.roles?.cache) {
+      for (const rule of bonusRules) {
+        if (member.roles.cache.has(rule.roleId)) {
+          weight += rule.entries;
+        }
+      }
     }
 
     await prisma.giveawayEntry.create({
@@ -517,6 +636,73 @@ export class GiveawayService {
     const updated = await prisma.giveaway.update({
       where: { id: giveawayId },
       data,
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    return hydrated;
+  }
+
+  public async updateExcludedRoles(
+    giveawayId: string,
+    action: 'add' | 'remove' | 'clear',
+    roleId?: string
+  ): Promise<GiveawayWithStats | null> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return null;
+
+    let current = getExcludedRoleIds(existing);
+    if (action === 'clear') {
+      current = [];
+    } else if (action === 'add' && roleId) {
+      if (!current.includes(roleId)) current.push(roleId);
+    } else if (action === 'remove' && roleId) {
+      current = current.filter((id) => id !== roleId);
+    }
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        excludedRoleIds: current.length > 0 ? JSON.stringify(current) : null,
+      },
+    });
+
+    const hydrated = await this.hydrateStats(updated);
+    await this.syncMessage(hydrated);
+    return hydrated;
+  }
+
+  public async updateBonusRoles(
+    giveawayId: string,
+    action: 'add' | 'remove' | 'clear',
+    roleId?: string,
+    entries = 1
+  ): Promise<GiveawayWithStats | null> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) return null;
+
+    let rules = getBonusRoleRules(existing);
+    if (action === 'clear') {
+      rules = [];
+    } else if (action === 'add' && roleId) {
+      const clamped = Math.max(1, Math.min(20, entries));
+      const idx = rules.findIndex((r) => r.roleId === roleId);
+      if (idx >= 0) {
+        rules[idx] = { roleId, entries: clamped };
+      } else {
+        rules.push({ roleId, entries: clamped });
+      }
+    } else if (action === 'remove' && roleId) {
+      rules = rules.filter((r) => r.roleId !== roleId);
+    }
+
+    const updated = await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        bonusRoleId: rules[0]?.roleId ?? null,
+        bonusEntries: rules[0]?.entries ?? 1,
+        bonusRolesJson: rules.length > 0 ? JSON.stringify(rules) : null,
+      },
     });
 
     const hydrated = await this.hydrateStats(updated);
