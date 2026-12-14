@@ -13,6 +13,7 @@ export interface JobHandlers {
   strongholdMonitor?: (job: Job) => Promise<void>;
   outpostMonitor?: (job: Job) => Promise<void>;
   giveawayMonitor?: (job: Job) => Promise<void>;
+  vanityMonitor?: (job: Job) => Promise<void>;
   notifications?: (job: Job) => Promise<void>;
   cleanup?: (job: Job) => Promise<void>;
 }
@@ -29,6 +30,7 @@ export class WorkerManager {
       [QUEUE_NAMES.STRONGHOLD_MONITOR, handlers.strongholdMonitor],
       [QUEUE_NAMES.OUTPOST_MONITOR, handlers.outpostMonitor],
       [QUEUE_NAMES.GIVEAWAY_MONITOR, handlers.giveawayMonitor],
+      [QUEUE_NAMES.VANITY_MONITOR, handlers.vanityMonitor],
       [QUEUE_NAMES.NOTIFICATIONS, handlers.notifications],
       [QUEUE_NAMES.CLEANUP, handlers.cleanup],
     ];

@@ -74,7 +74,8 @@ export const helpCommand: CommandModule = {
           '`/alerts test <category>` — Send test notification to verify channels/roles\n' +
           '`/tracking settings` — View guild player tracking limits\n' +
           '`/server stats` — View server & bot performance metrics\n' +
-          '`/giveaway <create|edit|customize|end|reroll|cancel|list|info>` — Customizable giveaways',
+          '`/giveaway <create|edit|customize|end|reroll|cancel|list|info>` — Customizable giveaways\n' +
+          '`/vanity <setup|toggle|view|sync|check>` — Vanity status auto-role checker',
         inline: false,
       });
     }

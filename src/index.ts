@@ -21,6 +21,7 @@ import {
   strongholdMonitorQueue,
   outpostMonitorQueue,
   giveawayMonitorQueue,
+  vanityMonitorQueue,
 } from './jobs/queues.js';
 import { POLLING_INTERVALS } from './config/constants.js';
 
@@ -28,6 +29,7 @@ import { POLLING_INTERVALS } from './config/constants.js';
 import { processPlayerPolling } from './jobs/player-polling.js';
 import { processAuctionPolling } from './jobs/auction-polling.js';
 import { processGiveawayMonitor } from './jobs/giveaway-monitor.js';
+import { processVanityMonitor } from './jobs/vanity-monitor.js';
 import {
   processEventMonitor,
   processKothMonitor,
@@ -64,6 +66,7 @@ import {
   giveawayParticipantsButton,
   giveawayCustomizeModal,
 } from './commands/admin/giveaway.js';
+import { vanityCommand } from './commands/admin/vanity.js';
 import { ownerCommand } from './commands/owner/owner.js';
 import { updateLogsCommand } from './commands/owner/updatelogs.js';
 import { ownerAccountCommand } from './commands/owner/account.js';
@@ -128,6 +131,7 @@ async function bootstrap() {
     serverStatsCommand,
     auctionFeedCommand,
     giveawayCommand,
+    vanityCommand,
     ownerCommand,
     updateLogsCommand,
     ownerAccountCommand,
@@ -161,6 +165,7 @@ async function bootstrap() {
     strongholdMonitor: processStrongholdMonitor,
     outpostMonitor: processOutpostMonitor,
     giveawayMonitor: processGiveawayMonitor,
+    vanityMonitor: processVanityMonitor,
   });
 
   // 5. Schedule recurring background jobs
@@ -204,6 +209,12 @@ async function bootstrap() {
     'giveaway-monitor-scheduler',
     { every: 10_000 },
     { name: 'monitor-giveaways' }
+  );
+
+  await vanityMonitorQueue.upsertJobScheduler(
+    'vanity-monitor-scheduler',
+    { every: 300_000 },
+    { name: 'monitor-vanity' }
   );
 
   log.info('Scheduled recurring BullMQ background jobs');

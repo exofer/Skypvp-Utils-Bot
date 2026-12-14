@@ -440,3 +440,18 @@ model GiveawayEntry {
   @@unique([giveawayId, userId])
   @@index([giveawayId])
 }
+
+model VanityConfig {
+  id              String   @id @default(cuid())
+  guildId         String   @unique
+  vanityText      String?
+  roleId          String?
+  logChannelId    String?
+  enabled         Boolean  @default(false)
+  removeOnMissing Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([guildId])
+}

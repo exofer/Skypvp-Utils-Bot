@@ -20,6 +20,8 @@ const log = createLogger('bot');
 export const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildPresences,
     GatewayIntentBits.DirectMessages,
   ],
   partials: [Partials.Channel, Partials.Message],
@@ -110,3 +112,12 @@ client.once(Events.ClientReady, () => {
 });
 
 client.on('interactionCreate', handleInteraction);
+
+client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
+  try {
+    const { vanityService } = await import('./services/vanity.js');
+    await vanityService.handlePresenceUpdate(oldPresence, newPresence);
+  } catch (err: any) {
+    log.debug({ err: err?.message }, 'Error handling PresenceUpdate for vanity checker');
+  }
+});
