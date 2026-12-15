@@ -340,68 +340,126 @@ export const logsOwnerCommand: CommandModule = {
         return;
       }
 
-      // create_category mode: create a private Bot Logs category with 5 grouped channels
-      const botId = interaction.client.user?.id;
-      const permissionOverwrites: any[] = [
-        {
-          id: interaction.guild.roles.everyone.id,
-          deny: [PermissionFlagsBits.ViewChannel],
-        },
-      ];
-      if (botId) {
-        permissionOverwrites.push({
-          id: botId,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.EmbedLinks,
-          ],
-        });
-      }
+      // create_category mode: create (or reuse) a private Bot Logs category with 5 grouped channels
+      try {
+        const botMember =
+          interaction.guild.members.me ||
+          (interaction.client.user
+            ? await interaction.guild.members.fetch(interaction.client.user.id).catch(() => null)
+            : null);
 
-      const categoryChannel = await interaction.guild.channels.create({
-        name: '📋 Bot Logs',
-        type: ChannelType.GuildCategory,
-        permissionOverwrites,
-        reason: 'Auto logs setup via /ownerlogs autosetup',
-      });
+        if (botMember && !botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+          await interaction.editReply({
+            embeds: [
+              errorEmbed(
+                'Missing Manage Channels Permission',
+                'I need the **Manage Channels** permission to auto-create the `📋 Bot Logs` category and channels.\n\n' +
+                  'Alternatively, run:\n`/ownerlogs autosetup mode:single_channel channel:#your-channel`'
+              ),
+            ],
+          });
+          return;
+        }
 
-      const groups: Array<{ name: string; categories: LogCategoryType[] }> = [
-        { name: 'cmd-audit-logs', categories: ['COMMAND', 'ADMIN', 'OWNER'] },
-        { name: 'skypvp-events-logs', categories: ['AUCTION', 'EVENT', 'KOTH', 'STRONGHOLD', 'OUTPOST'] },
-        { name: 'chat-bridge-logs', categories: ['CHAT_BRIDGE'] },
-        { name: 'mineflayer-logs', categories: ['MINEFLAYER'] },
-        { name: 'system-api-logs', categories: ['SYSTEM', 'API', 'UPDATE_PUBLICATION'] },
-      ];
+        const canSetOverwrites =
+          botMember?.permissions.has(PermissionFlagsBits.ManageRoles) ||
+          botMember?.permissions.has(PermissionFlagsBits.Administrator) ||
+          false;
 
-      const summaryLines: string[] = [];
-      for (const group of groups) {
-        const ch = await interaction.guild.channels.create({
-          name: group.name,
-          type: ChannelType.GuildText,
-          parent: categoryChannel.id,
-          reason: 'Auto logs setup via /ownerlogs autosetup',
-        });
-
-        for (const cat of group.categories) {
-          await prisma.logConfiguration.upsert({
-            where: { guildId_category: { guildId, category: cat as any } },
-            update: { channelId: ch.id, level, enabled: true },
-            create: { guildId, category: cat as any, channelId: ch.id, level, enabled: true },
+        const botId = interaction.client.user?.id;
+        const permissionOverwrites: any[] = [
+          {
+            id: interaction.guild.id, // @everyone role ID always equals guild ID
+            deny: [PermissionFlagsBits.ViewChannel],
+          },
+        ];
+        if (botId) {
+          permissionOverwrites.push({
+            id: botId,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.EmbedLinks,
+            ],
           });
         }
 
-        summaryLines.push(`• <#${ch.id}> — ${group.categories.map((c) => `\`${c}\``).join(', ')}`);
-      }
+        const existingChannels = await interaction.guild.channels.fetch().catch(() => null);
+        let categoryChannel = existingChannels?.find(
+          (c) => c && c.type === ChannelType.GuildCategory && c.name === '📋 Bot Logs'
+        ) as any;
 
-      await interaction.editReply({
-        embeds: [
-          successEmbed(
-            'Auto Logs Setup Complete',
-            `Created private category **${categoryChannel.name}** and configured all **13** log categories at level \`${level}\`:\n\n${summaryLines.join('\n')}`
-          ),
-        ],
-      });
+        if (!categoryChannel) {
+          categoryChannel = await interaction.guild.channels.create({
+            name: '📋 Bot Logs',
+            type: ChannelType.GuildCategory,
+            ...(canSetOverwrites ? { permissionOverwrites } : {}),
+            reason: 'Auto logs setup via /ownerlogs autosetup',
+          });
+        }
+
+        const groups: Array<{ name: string; categories: LogCategoryType[] }> = [
+          { name: 'cmd-audit-logs', categories: ['COMMAND', 'ADMIN', 'OWNER'] },
+          { name: 'skypvp-events-logs', categories: ['AUCTION', 'EVENT', 'KOTH', 'STRONGHOLD', 'OUTPOST'] },
+          { name: 'chat-bridge-logs', categories: ['CHAT_BRIDGE'] },
+          { name: 'mineflayer-logs', categories: ['MINEFLAYER'] },
+          { name: 'system-api-logs', categories: ['SYSTEM', 'API', 'UPDATE_PUBLICATION'] },
+        ];
+
+        const summaryLines: string[] = [];
+        for (const group of groups) {
+          let ch = existingChannels?.find(
+            (c) =>
+              c &&
+              c.type === ChannelType.GuildText &&
+              c.parentId === categoryChannel.id &&
+              c.name === group.name
+          ) as any;
+
+          if (!ch) {
+            ch = await interaction.guild.channels.create({
+              name: group.name,
+              type: ChannelType.GuildText,
+              parent: categoryChannel.id,
+              reason: 'Auto logs setup via /ownerlogs autosetup',
+            });
+          }
+
+          for (const cat of group.categories) {
+            await prisma.logConfiguration.upsert({
+              where: { guildId_category: { guildId, category: cat as any } },
+              update: { channelId: ch.id, level, enabled: true },
+              create: { guildId, category: cat as any, channelId: ch.id, level, enabled: true },
+            });
+          }
+
+          summaryLines.push(`• <#${ch.id}> — ${group.categories.map((c) => `\`${c}\``).join(', ')}`);
+        }
+
+        const permNote = canSetOverwrites
+          ? ''
+          : '\n\n*Note: Bot lacked **Manage Roles** permission, so channel privacy overwrites were skipped. Adjust category permissions manually if needed.*';
+
+        await interaction.editReply({
+          embeds: [
+            successEmbed(
+              'Auto Logs Setup Complete',
+              `Configured **${categoryChannel.name}** with all **13** log categories at level \`${level}\`:\n\n${summaryLines.join('\n')}${permNote}`
+            ),
+          ],
+        });
+      } catch (err: any) {
+        await interaction.editReply({
+          embeds: [
+            errorEmbed(
+              'Auto Logs Setup Failed',
+              `Failed to create log channels: \`${err?.message || 'Unknown error'}\`\n\n` +
+                'Make sure the bot has **Manage Channels** (and **Manage Roles** for private channels), or use:\n' +
+                '`/ownerlogs autosetup mode:single_channel channel:#your-channel`'
+            ),
+          ],
+        });
+      }
     }
   },
 };
