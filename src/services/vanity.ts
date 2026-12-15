@@ -3,7 +3,9 @@ import {
   EmbedBuilder,
   type Guild,
   type GuildMember,
+  type PartialUser,
   type Presence,
+  type User,
 } from 'discord.js';
 import type { VanityConfig } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
@@ -67,6 +69,25 @@ export function matchesVanity(statusText: string, vanityText: string): boolean {
   return patterns.some((pattern) => normalizedStatus.includes(pattern));
 }
 
+/**
+ * Check if a Discord user is wearing the server's Guild Tag / Primary Guild badge.
+ */
+export function hasServerTag(
+  user: Pick<User, 'primaryGuild'> | null | undefined,
+  guildId: string,
+  serverTagText?: string | null
+): boolean {
+  const pg = user?.primaryGuild;
+  if (!pg || pg.identityEnabled === false) return false;
+
+  if (serverTagText && serverTagText.trim().length > 0) {
+    const targetTag = serverTagText.trim().toLowerCase();
+    return Boolean(pg.tag && pg.tag.toLowerCase() === targetTag);
+  }
+
+  return pg.identityGuildId === guildId;
+}
+
 export class VanityService {
   private configCache = new Map<string, { config: VanityConfig | null; fetchedAt: number }>();
   private static readonly CACHE_TTL_MS = 60_000; // 60s
@@ -92,27 +113,36 @@ export class VanityService {
   public async upsertConfig(
     guildId: string,
     data: {
-      vanityText: string;
+      vanityText?: string | null;
       roleId: string;
       logChannelId?: string | null;
+      checkServerTag?: boolean;
+      serverTagText?: string | null;
       removeOnMissing?: boolean;
       enabled?: boolean;
     }
   ): Promise<VanityConfig> {
+    const cleanVanity = data.vanityText?.trim() || null;
+    const cleanTag = data.serverTagText?.trim() || null;
+
     const config = await prisma.vanityConfig.upsert({
       where: { guildId },
       update: {
-        vanityText: data.vanityText.trim(),
+        vanityText: cleanVanity,
         roleId: data.roleId,
         logChannelId: data.logChannelId !== undefined ? data.logChannelId : undefined,
+        checkServerTag: data.checkServerTag ?? true,
+        serverTagText: cleanTag,
         removeOnMissing: data.removeOnMissing ?? true,
         enabled: data.enabled ?? true,
       },
       create: {
         guildId,
-        vanityText: data.vanityText.trim(),
+        vanityText: cleanVanity,
         roleId: data.roleId,
         logChannelId: data.logChannelId ?? null,
+        checkServerTag: data.checkServerTag ?? true,
+        serverTagText: cleanTag,
         removeOnMissing: data.removeOnMissing ?? true,
         enabled: data.enabled ?? true,
       },
@@ -145,36 +175,90 @@ export class VanityService {
     const member = newPresence.member;
     if (!guild || !member || member.user.bot) return;
 
-    // Never strip vanity roles when a user goes offline (Discord clears activities on offline)
-    if (newPresence.status === 'offline') return;
-
     const config = await this.getConfig(guild.id);
-    if (!config || !config.enabled || !config.roleId || !config.vanityText) {
+    if (!config || !config.enabled || !config.roleId || (!config.vanityText && !config.checkServerTag)) {
       return;
     }
 
-    await this.evaluateMemberPresence(member, newPresence, config);
+    // Never strip vanity roles when a user goes offline (Discord clears activities on offline)
+    if (newPresence.status === 'offline') {
+      // Still grant if they have the server tag!
+      if (config.checkServerTag && hasServerTag(member.user, guild.id, config.serverTagText)) {
+        await this.evaluateMember(member, newPresence, config, true);
+      }
+      return;
+    }
+
+    await this.evaluateMember(member, newPresence, config, false);
   }
 
-  private async evaluateMemberPresence(
+  /**
+   * Real-time handler for Discord UserUpdate events (detects Server Tag / Primary Guild changes).
+   */
+  public async handleUserUpdate(
+    oldUser: User | PartialUser,
+    newUser: User
+  ): Promise<void> {
+    if (newUser.bot) return;
+
+    const oldPg = oldUser.primaryGuild;
+    const newPg = newUser.primaryGuild;
+    const tagChanged =
+      oldPg?.identityGuildId !== newPg?.identityGuildId ||
+      oldPg?.identityEnabled !== newPg?.identityEnabled ||
+      oldPg?.tag !== newPg?.tag;
+
+    if (!tagChanged) return;
+
+    const configs = await prisma.vanityConfig.findMany({
+      where: { enabled: true, checkServerTag: true, roleId: { not: null } },
+    });
+
+    for (const config of configs) {
+      try {
+        const guild = client.guilds.cache.get(config.guildId);
+        if (!guild) continue;
+        const member = await guild.members.fetch(newUser.id).catch(() => null);
+        if (!member) continue;
+
+        const isOffline = !member.presence || member.presence.status === 'offline';
+        await this.evaluateMember(member, member.presence, config, isOffline);
+      } catch (err: any) {
+        log.debug({ guildId: config.guildId, userId: newUser.id, err: err?.message }, 'Error syncing server tag on UserUpdate');
+      }
+    }
+  }
+
+  private async evaluateMember(
     member: GuildMember,
-    presence: Presence,
-    config: VanityConfig
+    presence: Presence | null | undefined,
+    config: VanityConfig,
+    isOffline: boolean
   ): Promise<'added' | 'removed' | 'unchanged' | 'error'> {
-    if (!config.roleId || !config.vanityText) return 'unchanged';
+    if (!config.roleId) return 'unchanged';
 
     const statusText = extractCustomStatus(presence);
-    const hasVanity = matchesVanity(statusText, config.vanityText);
+    const hasStatusVanity = config.vanityText ? matchesVanity(statusText, config.vanityText) : false;
+    const hasTag = config.checkServerTag
+      ? hasServerTag(member.user, member.guild.id, config.serverTagText)
+      : false;
+    const qualifies = hasStatusVanity || hasTag;
     const hasRole = member.roles.cache.has(config.roleId);
 
-    if (hasVanity && !hasRole) {
+    const matchSource = hasStatusVanity && hasTag
+      ? 'Custom Status + Server Tag'
+      : hasTag
+      ? `Server Tag (${member.user.primaryGuild?.tag || 'Guild Tag'})`
+      : 'Custom Status';
+
+    if (qualifies && !hasRole) {
       try {
-        await member.roles.add(config.roleId, `Vanity "${config.vanityText}" detected in custom status`);
+        await member.roles.add(config.roleId, `Vanity/Server Tag detected (${matchSource})`);
         log.info(
-          { guildId: member.guild.id, userId: member.id, roleId: config.roleId },
+          { guildId: member.guild.id, userId: member.id, roleId: config.roleId, matchSource },
           'Granted vanity role to member'
         );
-        await this.sendLog(member, config, 'ADDED', statusText);
+        await this.sendLog(member, config, 'ADDED', statusText, matchSource);
         return 'added';
       } catch (err: any) {
         log.warn(
@@ -185,9 +269,11 @@ export class VanityService {
       }
     }
 
-    if (!hasVanity && hasRole && config.removeOnMissing) {
+    // Only remove role when online (or if vanityText is not used and server tag was removed)
+    const canRemove = !isOffline || !config.vanityText;
+    if (!qualifies && hasRole && config.removeOnMissing && canRemove) {
       try {
-        await member.roles.remove(config.roleId, `Vanity "${config.vanityText}" removed from custom status`);
+        await member.roles.remove(config.roleId, 'Vanity / Server Tag no longer active');
         log.info(
           { guildId: member.guild.id, userId: member.id, roleId: config.roleId },
           'Removed vanity role from member'
@@ -207,7 +293,7 @@ export class VanityService {
   }
 
   /**
-   * Scan all online/idle/dnd members in a guild and sync the vanity role.
+   * Scan members in a guild and sync the vanity/server-tag role.
    */
   public async syncGuildVanity(guild: Guild): Promise<{
     checked: number;
@@ -216,7 +302,7 @@ export class VanityService {
     errors: number;
   }> {
     const config = await this.getConfig(guild.id);
-    if (!config || !config.enabled || !config.roleId || !config.vanityText) {
+    if (!config || !config.enabled || !config.roleId || (!config.vanityText && !config.checkServerTag)) {
       return { checked: 0, added: 0, removed: 0, errors: 0 };
     }
 
@@ -230,10 +316,13 @@ export class VanityService {
       for (const member of members.values()) {
         if (member.user.bot) continue;
         const presence = member.presence;
-        if (!presence || presence.status === 'offline') continue;
+        const isOffline = !presence || presence.status === 'offline';
+
+        // Skip offline members unless checking server tag or they already hold the role with tag-only mode
+        if (isOffline && !config.checkServerTag) continue;
 
         checked++;
-        const result = await this.evaluateMemberPresence(member, presence, config);
+        const result = await this.evaluateMember(member, presence, config, isOffline);
         if (result === 'added') added++;
         else if (result === 'removed') removed++;
         else if (result === 'error') errors++;
@@ -248,7 +337,11 @@ export class VanityService {
 
   public async syncAllGuilds(): Promise<void> {
     const configs = await prisma.vanityConfig.findMany({
-      where: { enabled: true, roleId: { not: null }, vanityText: { not: null } },
+      where: {
+        enabled: true,
+        roleId: { not: null },
+        OR: [{ vanityText: { not: null } }, { checkServerTag: true }],
+      },
     });
 
     for (const cfg of configs) {
@@ -266,7 +359,8 @@ export class VanityService {
     member: GuildMember,
     config: VanityConfig,
     action: 'ADDED' | 'REMOVED',
-    statusText: string
+    statusText: string,
+    matchSource?: string
   ): Promise<void> {
     if (!config.logChannelId) return;
 
@@ -275,13 +369,19 @@ export class VanityService {
       if (!channel || !channel.isTextBased() || !('send' in channel)) return;
 
       const isAdded = action === 'ADDED';
+      const tagStr = member.user.primaryGuild?.tag
+        ? `${member.user.primaryGuild.tag} (${member.user.primaryGuild.identityEnabled !== false ? 'Enabled' : 'Disabled'})`
+        : 'None';
+
       const embed = new EmbedBuilder()
         .setColor(isAdded ? COLORS.SUCCESS : COLORS.WARNING)
         .setTitle(isAdded ? '✨ Vanity Role Granted' : '💨 Vanity Role Removed')
         .setDescription(
           `**Member:** <@${member.id}> (\`${member.user.tag}\`)\n` +
             `**Role:** <@&${config.roleId}>\n` +
-            `**Custom Status:** \`${statusText || '(empty)'}\``
+            (matchSource ? `**Matched Via:** \`${matchSource}\`\n` : '') +
+            `**Custom Status:** \`${statusText || '(empty)'}\`\n` +
+            `**Server Tag:** \`${tagStr}\``
         )
         .setThumbnail(member.user.displayAvatarURL())
         .setTimestamp();

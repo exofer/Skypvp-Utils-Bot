@@ -10,6 +10,7 @@ import {
   extractCustomStatus,
   matchesVanity,
   expandVanityPatterns,
+  hasServerTag,
 } from '../../services/vanity.js';
 import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
 
@@ -38,7 +39,17 @@ export const vanityCommand: CommandModule = {
         .addBooleanOption((opt) =>
           opt
             .setName('remove_on_missing')
-            .setDescription('Remove role if member removes vanity from their status (default: true)')
+            .setDescription('Remove role if member removes vanity/tag (default: true)')
+        )
+        .addBooleanOption((opt) =>
+          opt
+            .setName('check_server_tag')
+            .setDescription('Also grant role when member wears this server’s Discord Server Tag (default: true)')
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('server_tag')
+            .setDescription('Optional specific Server Tag text to match (defaults to this server’s tag)')
         )
     )
     .addSubcommand((sub) =>
@@ -79,22 +90,24 @@ export const vanityCommand: CommandModule = {
 
     if (sub === 'setup') {
       const role = interaction.options.getRole('role', true);
-      let vanityText = interaction.options.getString('vanity')?.trim();
+      let vanityText = interaction.options.getString('vanity')?.trim() || null;
+      const checkServerTag = interaction.options.getBoolean('check_server_tag') ?? true;
+      const serverTagText = interaction.options.getString('server_tag')?.trim() || null;
 
-      if (!vanityText) {
-        if (interaction.guild.vanityURLCode) {
-          vanityText = `discord.gg/${interaction.guild.vanityURLCode}`;
-        } else {
-          await interaction.editReply({
-            embeds: [
-              errorEmbed(
-                'Vanity Text Required',
-                'This server does not have a Discord Vanity URL. Please provide the `vanity` option (e.g. `discord.gg/yourserver` or `.gg/yourserver`).'
-              ),
-            ],
-          });
-          return;
-        }
+      if (!vanityText && interaction.guild.vanityURLCode) {
+        vanityText = `discord.gg/${interaction.guild.vanityURLCode}`;
+      }
+
+      if (!vanityText && !checkServerTag) {
+        await interaction.editReply({
+          embeds: [
+            errorEmbed(
+              'Vanity or Server Tag Required',
+              'Provide a `vanity` string (e.g. `discord.gg/yourserver`) or enable `check_server_tag`.'
+            ),
+          ],
+        });
+        return;
       }
 
       const logChannel = interaction.options.getChannel('log_channel');
@@ -104,11 +117,18 @@ export const vanityCommand: CommandModule = {
         vanityText,
         roleId: role.id,
         logChannelId: logChannel ? logChannel.id : undefined,
+        checkServerTag,
+        serverTagText,
         removeOnMissing,
         enabled: true,
       });
 
-      const patterns = expandVanityPatterns(config.vanityText || '');
+      const patterns = config.vanityText ? expandVanityPatterns(config.vanityText) : [];
+      const tagDesc = config.checkServerTag
+        ? config.serverTagText
+          ? `Enabled (Tag: \`${config.serverTagText}\`)`
+          : 'Enabled (This Server’s Tag)'
+        : 'Disabled';
 
       await interaction.editReply({
         embeds: [
@@ -116,10 +136,11 @@ export const vanityCommand: CommandModule = {
             'Vanity Checker Configured',
             `**Status:** 🟢 Enabled\n` +
               `**Reward Role:** <@&${config.roleId}>\n` +
-              `**Matching Patterns:** ${patterns.map((p) => `\`${p}\``).join(', ')}\n` +
+              `**Custom Status Patterns:** ${patterns.length > 0 ? patterns.map((p) => `\`${p}\``).join(', ') : 'None (Tag-only mode)'}\n` +
+              `**Server Tag Detection:** ${tagDesc}\n` +
               `**Remove When Missing:** ${config.removeOnMissing ? 'Yes' : 'No'}\n` +
               `**Log Channel:** ${config.logChannelId ? `<#${config.logChannelId}>` : 'None'}\n\n` +
-              `*Note: Checks members' Discord **Custom Status** in real-time (Discord's Bot API does not expose About Me bios). Make sure **Presence Intent** & **Server Members Intent** are enabled in the Discord Developer Portal and the bot's role is above <@&${config.roleId}>.*`
+              `*Note: Checks members' Discord **Custom Status** & **Server Tag** in real-time. Make sure **Presence Intent** & **Server Members Intent** are enabled in the Discord Developer Portal and the bot's role is above <@&${config.roleId}>.*`
           ),
         ],
       });
@@ -144,7 +165,7 @@ export const vanityCommand: CommandModule = {
       });
     } else if (sub === 'view') {
       const config = await vanityService.getConfig(guildId);
-      if (!config || !config.roleId || !config.vanityText) {
+      if (!config || !config.roleId || (!config.vanityText && !config.checkServerTag)) {
         await interaction.editReply({
           embeds: [
             infoEmbed(
@@ -156,15 +177,22 @@ export const vanityCommand: CommandModule = {
         return;
       }
 
-      const patterns = expandVanityPatterns(config.vanityText);
+      const patterns = config.vanityText ? expandVanityPatterns(config.vanityText) : [];
+      const tagDesc = config.checkServerTag
+        ? config.serverTagText
+          ? `Enabled (\`${config.serverTagText}\`)`
+          : 'Enabled (This Server’s Tag)'
+        : 'Disabled';
+
       await interaction.editReply({
         embeds: [
           infoEmbed(
             'Vanity Checker Settings',
             `**Status:** ${config.enabled ? '🟢 Enabled' : '🔴 Disabled'}\n` +
               `**Reward Role:** <@&${config.roleId}>\n` +
-              `**Configured Vanity:** \`${config.vanityText}\`\n` +
-              `**Matching Patterns:** ${patterns.map((p) => `\`${p}\``).join(', ')}\n` +
+              `**Configured Vanity:** \`${config.vanityText || 'None'}\`\n` +
+              `**Status Patterns:** ${patterns.length > 0 ? patterns.map((p) => `\`${p}\``).join(', ') : 'None'}\n` +
+              `**Server Tag Detection:** ${tagDesc}\n` +
               `**Remove When Missing:** ${config.removeOnMissing ? 'Yes' : 'No'}\n` +
               `**Log Channel:** ${config.logChannelId ? `<#${config.logChannelId}>` : 'None'}`
           ),
@@ -172,7 +200,7 @@ export const vanityCommand: CommandModule = {
       });
     } else if (sub === 'sync') {
       const config = await vanityService.getConfig(guildId);
-      if (!config || !config.enabled || !config.roleId || !config.vanityText) {
+      if (!config || !config.enabled || !config.roleId || (!config.vanityText && !config.checkServerTag)) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Ready', 'Configure and enable `/vanity setup` before syncing.')],
         });
@@ -184,7 +212,7 @@ export const vanityCommand: CommandModule = {
         embeds: [
           successEmbed(
             'Vanity Role Sync Complete',
-            `**Online Members Checked:** ${result.checked}\n` +
+            `**Members Checked:** ${result.checked}\n` +
               `**Roles Granted:** ${result.added}\n` +
               `**Roles Removed:** ${result.removed}\n` +
               `**Errors:** ${result.errors}`
@@ -193,7 +221,7 @@ export const vanityCommand: CommandModule = {
       });
     } else if (sub === 'check') {
       const config = await vanityService.getConfig(guildId);
-      if (!config || !config.vanityText) {
+      if (!config || (!config.vanityText && !config.checkServerTag)) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Configured', 'Run `/vanity setup` first.')],
         });
@@ -213,8 +241,16 @@ export const vanityCommand: CommandModule = {
       }
 
       const statusText = extractCustomStatus(member.presence);
-      const matched = matchesVanity(statusText, config.vanityText);
+      const matchedStatus = config.vanityText ? matchesVanity(statusText, config.vanityText) : false;
+      const matchedTag = config.checkServerTag
+        ? hasServerTag(member.user, interaction.guildId, config.serverTagText)
+        : false;
       const hasRole = config.roleId ? member.roles.cache.has(config.roleId) : false;
+
+      const pg = member.user.primaryGuild;
+      const tagDisplay = pg?.tag
+        ? `${pg.tag}${pg.identityGuildId === interaction.guildId ? ' (This Server)' : ''}`
+        : 'None';
 
       await interaction.editReply({
         embeds: [
@@ -222,7 +258,9 @@ export const vanityCommand: CommandModule = {
             `Vanity Check: ${targetUser.tag}`,
             `**Presence Status:** \`${member.presence?.status || 'offline/invisible'}\`\n` +
               `**Custom Status:** \`${statusText || '(none)'}\`\n` +
-              `**Matches Vanity (\`${config.vanityText}\`):** ${matched ? '✅ Yes' : '❌ No'}\n` +
+              `**Server Tag:** \`${tagDisplay}\`\n` +
+              `**Matches Vanity Status:** ${matchedStatus ? '✅ Yes' : '❌ No'}\n` +
+              `**Matches Server Tag:** ${matchedTag ? '✅ Yes' : '❌ No'}\n` +
               `**Has Reward Role:** ${hasRole ? '✅ Yes' : '❌ No'}`
           ),
         ],

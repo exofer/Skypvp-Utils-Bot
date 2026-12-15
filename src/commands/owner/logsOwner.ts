@@ -1,8 +1,14 @@
-import { SlashCommandBuilder, ChatInputCommandInteraction, ChannelType, AttachmentBuilder } from 'discord.js';
+import {
+  SlashCommandBuilder,
+  ChatInputCommandInteraction,
+  ChannelType,
+  AttachmentBuilder,
+  PermissionFlagsBits,
+} from 'discord.js';
 import { PermissionLevel } from '../../permissions/levels.js';
 import type { CommandModule } from '../../types/index.js';
 import { prisma } from '../../db/prisma.js';
-import { infoEmbed, successEmbed } from '../../utils/embeds.js';
+import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
 import { discordLogger, type LogCategoryType } from '../../services/logging.js';
 
 const ALL_CATEGORIES: LogCategoryType[] = [
@@ -115,6 +121,37 @@ export const logsOwnerCommand: CommandModule = {
             .setDescription('Log category')
             .setRequired(true)
             .addChoices(...ALL_CATEGORIES.map((c) => ({ name: c, value: c })))
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('autosetup')
+        .setDescription('Automatically configure all 13 log categories at once')
+        .addStringOption((opt) =>
+          opt
+            .setName('mode')
+            .setDescription('How to organize log channels (default: create_category)')
+            .addChoices(
+              { name: 'Auto-create private "Bot Logs" category & grouped channels', value: 'create_category' },
+              { name: 'Route all 13 categories to a single channel', value: 'single_channel' }
+            )
+        )
+        .addChannelOption((opt) =>
+          opt
+            .setName('channel')
+            .setDescription('Target channel when using single_channel mode (defaults to current channel)')
+            .addChannelTypes(ChannelType.GuildText)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName('level')
+            .setDescription('Minimum log level (default: INFO)')
+            .addChoices(
+              { name: 'DEBUG', value: 'DEBUG' },
+              { name: 'INFO', value: 'INFO' },
+              { name: 'WARN', value: 'WARN' },
+              { name: 'ERROR', value: 'ERROR' }
+            )
         )
     ),
   permission: PermissionLevel.OWNER,
@@ -257,6 +294,113 @@ export const logsOwnerCommand: CommandModule = {
 
       await interaction.editReply({
         embeds: [successEmbed('Test Dispatched', `Test log record sent for **${category}**.`)],
+      });
+    } else if (sub === 'autosetup') {
+      if (!interaction.guild) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Guild Only', 'Auto logs setup can only be run inside a Discord server.')],
+        });
+        return;
+      }
+
+      const mode = interaction.options.getString('mode') || 'create_category';
+      const level = interaction.options.getString('level') || 'INFO';
+
+      await prisma.guildConfig.upsert({
+        where: { guildId },
+        update: {},
+        create: { guildId },
+      });
+
+      if (mode === 'single_channel') {
+        const targetChannel = interaction.options.getChannel('channel') || interaction.channel;
+        if (!targetChannel) {
+          await interaction.editReply({
+            embeds: [errorEmbed('No Channel', 'Could not resolve a target channel.')],
+          });
+          return;
+        }
+
+        for (const cat of ALL_CATEGORIES) {
+          await prisma.logConfiguration.upsert({
+            where: { guildId_category: { guildId, category: cat as any } },
+            update: { channelId: targetChannel.id, level, enabled: true },
+            create: { guildId, category: cat as any, channelId: targetChannel.id, level, enabled: true },
+          });
+        }
+
+        await interaction.editReply({
+          embeds: [
+            successEmbed(
+              'Auto Logs Setup Complete',
+              `All **${ALL_CATEGORIES.length}** log categories have been enabled and routed to <#${targetChannel.id}> at level \`${level}\`.`
+            ),
+          ],
+        });
+        return;
+      }
+
+      // create_category mode: create a private Bot Logs category with 5 grouped channels
+      const botId = interaction.client.user?.id;
+      const permissionOverwrites: any[] = [
+        {
+          id: interaction.guild.roles.everyone.id,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+      ];
+      if (botId) {
+        permissionOverwrites.push({
+          id: botId,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+          ],
+        });
+      }
+
+      const categoryChannel = await interaction.guild.channels.create({
+        name: '📋 Bot Logs',
+        type: ChannelType.GuildCategory,
+        permissionOverwrites,
+        reason: 'Auto logs setup via /ownerlogs autosetup',
+      });
+
+      const groups: Array<{ name: string; categories: LogCategoryType[] }> = [
+        { name: 'cmd-audit-logs', categories: ['COMMAND', 'ADMIN', 'OWNER'] },
+        { name: 'skypvp-events-logs', categories: ['AUCTION', 'EVENT', 'KOTH', 'STRONGHOLD', 'OUTPOST'] },
+        { name: 'chat-bridge-logs', categories: ['CHAT_BRIDGE'] },
+        { name: 'mineflayer-logs', categories: ['MINEFLAYER'] },
+        { name: 'system-api-logs', categories: ['SYSTEM', 'API', 'UPDATE_PUBLICATION'] },
+      ];
+
+      const summaryLines: string[] = [];
+      for (const group of groups) {
+        const ch = await interaction.guild.channels.create({
+          name: group.name,
+          type: ChannelType.GuildText,
+          parent: categoryChannel.id,
+          reason: 'Auto logs setup via /ownerlogs autosetup',
+        });
+
+        for (const cat of group.categories) {
+          await prisma.logConfiguration.upsert({
+            where: { guildId_category: { guildId, category: cat as any } },
+            update: { channelId: ch.id, level, enabled: true },
+            create: { guildId, category: cat as any, channelId: ch.id, level, enabled: true },
+          });
+        }
+
+        summaryLines.push(`• <#${ch.id}> — ${group.categories.map((c) => `\`${c}\``).join(', ')}`);
+      }
+
+      await interaction.editReply({
+        embeds: [
+          successEmbed(
+            'Auto Logs Setup Complete',
+            `Created private category **${categoryChannel.name}** and configured all **13** log categories at level \`${level}\`:\n\n${summaryLines.join('\n')}`
+          ),
+        ],
       });
     }
   },

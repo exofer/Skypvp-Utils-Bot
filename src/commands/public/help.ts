@@ -92,7 +92,7 @@ export const helpCommand: CommandModule = {
           '`/ownerstronghold <channel|role|toggle>` — Stronghold alerts setup\n' +
           '`/owneroutpost <channel|interval|toggle|refresh|inspect>` — Outpost monitor setup\n' +
           '`/ownerchat <channel|style|toggle>` — One-way Minecraft chat bridge\n' +
-          '`/ownerlogs <level|view|export|channel|remove|toggle|test>` — 13-category audit logging\n' +
+          '`/ownerlogs <level|view|export|channel|remove|toggle|test|autosetup>` — 13-category audit logging\n' +
           '`/ownersettings <view|set|reset|public-commands>` — Global bot settings\n' +
           '`/ownerupdates <channel|role|toggle|view|remove|test>` — Destination channel for release notes\n' +
           '`/updatelogs <post|list>` — Create and publish release announcements\n' +

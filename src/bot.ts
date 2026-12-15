@@ -121,3 +121,12 @@ client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
     log.debug({ err: err?.message }, 'Error handling PresenceUpdate for vanity checker');
   }
 });
+
+client.on(Events.UserUpdate, async (oldUser, newUser) => {
+  try {
+    const { vanityService } = await import('./services/vanity.js');
+    await vanityService.handleUserUpdate(oldUser, newUser);
+  } catch (err: any) {
+    log.debug({ err: err?.message }, 'Error handling UserUpdate for vanity server tag checker');
+  }
+});

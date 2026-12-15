@@ -4,9 +4,11 @@ import {
   extractCustomStatus,
   expandVanityPatterns,
   matchesVanity,
+  hasServerTag,
   VanityService,
 } from '../src/services/vanity.js';
 import { vanityCommand } from '../src/commands/admin/vanity.js';
+import { logsOwnerCommand } from '../src/commands/owner/logsOwner.js';
 import { PermissionLevel } from '../src/permissions/levels.js';
 
 describe('Vanity Pattern Matching & Status Extraction', () => {
@@ -57,6 +59,8 @@ describe('VanityService Presence Handling', () => {
       vanityText: 'discord.gg/skypvp',
       roleId: 'role_vanity',
       logChannelId: null,
+      checkServerTag: true,
+      serverTagText: null,
       enabled: true,
       removeOnMissing: true,
       createdAt: new Date(),
@@ -99,11 +103,37 @@ describe('VanityService Presence Handling', () => {
     expect(removeSpy).toHaveBeenCalledWith('role_vanity', expect.any(String));
   });
 
+  it('detects Discord Server Tag (primaryGuild) matching guildId or custom tag text', () => {
+    const userWithThisServerTag = {
+      primaryGuild: { identityGuildId: 'g1', identityEnabled: true, tag: 'SKY', badge: 'abc' },
+    } as any;
+    const userWithDisabledTag = {
+      primaryGuild: { identityGuildId: 'g1', identityEnabled: false, tag: 'SKY', badge: 'abc' },
+    } as any;
+    const userWithOtherServerTag = {
+      primaryGuild: { identityGuildId: 'g999', identityEnabled: true, tag: 'OTHR', badge: 'xyz' },
+    } as any;
+
+    expect(hasServerTag(userWithThisServerTag, 'g1')).toBe(true);
+    expect(hasServerTag(userWithDisabledTag, 'g1')).toBe(false);
+    expect(hasServerTag(userWithOtherServerTag, 'g1')).toBe(false);
+    expect(hasServerTag(userWithThisServerTag, 'g1', 'sky')).toBe(true);
+    expect(hasServerTag(userWithThisServerTag, 'g1', 'pika')).toBe(false);
+  });
+
   it('defines /vanity command with setup, toggle, view, sync, and check subcommands', () => {
     const json = vanityCommand.data.toJSON();
     expect(json.name).toBe('vanity');
     expect(vanityCommand.permission).toBe(PermissionLevel.ADMIN);
     const subs = json.options?.map((o: any) => o.name) || [];
     expect(subs).toEqual(expect.arrayContaining(['setup', 'toggle', 'view', 'sync', 'check']));
+  });
+
+  it('defines /ownerlogs autosetup subcommand with OWNER permission', () => {
+    const json = logsOwnerCommand.data.toJSON();
+    expect(json.name).toBe('ownerlogs');
+    expect(logsOwnerCommand.permission).toBe(PermissionLevel.OWNER);
+    const subs = json.options?.map((o: any) => o.name) || [];
+    expect(subs).toContain('autosetup');
   });
 });

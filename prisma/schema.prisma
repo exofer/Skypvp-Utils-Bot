@@ -447,6 +447,8 @@ model VanityConfig {
   vanityText      String?
   roleId          String?
   logChannelId    String?
+  checkServerTag  Boolean  @default(true)
+  serverTagText   String?
   enabled         Boolean  @default(false)
   removeOnMissing Boolean  @default(true)
 
