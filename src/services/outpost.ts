@@ -5,6 +5,7 @@ import { mineflayerManager } from '../mineflayer/client.js';
 import { infoEmbed } from '../utils/embeds.js';
 import { COLORS } from '../config/constants.js';
 import { createLogger } from '../utils/logger.js';
+import { discordLogger } from './logging.js';
 
 const log = createLogger('outpost-service');
 
@@ -80,6 +81,20 @@ export class OutpostService {
           progress: op.captureProgress,
           cooldown: op.cooldownRemaining,
         });
+
+        discordLogger
+          .logGlobalEvent(
+            'OUTPOST',
+            `Outpost State Changed: ${op.name}`,
+            {
+              Status: `${prev?.status || 'UNKNOWN'} -> ${op.status}`,
+              ControllingTeam: op.controllingTeam || 'None',
+              CapturingPlayer: op.capturingPlayer || 'None',
+              Progress: op.captureProgress !== null ? `${op.captureProgress}%` : 'N/A',
+            },
+            'INFO'
+          )
+          .catch(() => {});
       }
     }
 

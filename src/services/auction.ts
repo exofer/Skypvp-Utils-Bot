@@ -10,6 +10,7 @@ import { createLogger } from '../utils/logger.js';
 import { infoEmbed } from '../utils/embeds.js';
 import { COLORS } from '../config/constants.js';
 import { formatNumber } from '../utils/minecraft.js';
+import { discordLogger } from './logging.js';
 
 export { buildActiveAuctionWhere };
 
@@ -124,6 +125,20 @@ export class AuctionService {
       }
     } catch (err: any) {
       log.warn({ err: err?.message }, 'Failed to reconcile disappeared auction listings');
+    }
+
+    if (newCount > 0) {
+      discordLogger
+        .logGlobalEvent(
+          'AUCTION',
+          `Detected ${newCount} New Auction ${newCount === 1 ? 'Listing' : 'Listings'}`,
+          {
+            TotalScraped: listings.length,
+            NewListings: newCount,
+          },
+          'INFO'
+        )
+        .catch(() => {});
     }
 
     return newCount;

@@ -8,6 +8,7 @@ import {
   stripColorCodes,
 } from './chatParser.js';
 import { createLogger } from '../utils/logger.js';
+import { discordLogger } from '../services/logging.js';
 
 const log = createLogger('chat-bridge');
 
@@ -109,6 +110,18 @@ export class ChatBridgeService {
           { guildId: config.guildId, channelId: config.chatBridgeChannelId, err: err?.message },
           'Failed to deliver chat bridge message'
         );
+        discordLogger
+          .logEvent(
+            config.guildId,
+            'CHAT_BRIDGE',
+            'Chat Bridge Delivery Failed',
+            {
+              Channel: `<#${config.chatBridgeChannelId}>`,
+              Error: err?.message || 'Unknown error',
+            },
+            'WARN'
+          )
+          .catch(() => {});
       }
     }
   }

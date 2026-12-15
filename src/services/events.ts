@@ -4,6 +4,7 @@ import { eventProvider, type SkyPvPEventType, type SkyPvPEventState } from '../p
 import { infoEmbed } from '../utils/embeds.js';
 import { COLORS } from '../config/constants.js';
 import { createLogger } from '../utils/logger.js';
+import { discordLogger } from './logging.js';
 
 const log = createLogger('event-service');
 
@@ -120,6 +121,17 @@ export class EventService {
     try {
       log.info({ event: state.name }, 'New SkyPvP event start detected! Broadcasting notification.');
       await this.broadcastEventStart(state);
+      discordLogger
+        .logGlobalEvent(
+          'EVENT',
+          `Event Started: ${state.name}`,
+          {
+            Type: state.type,
+            StartedAt: (state.startedAt ?? new Date()).toISOString(),
+          },
+          'INFO'
+        )
+        .catch(() => {});
 
       // Record in database
       try {

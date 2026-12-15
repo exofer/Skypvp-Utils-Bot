@@ -4,6 +4,7 @@ import { createLogger } from '../utils/logger.js';
 import { env } from '../config/env.js';
 import { extractPlainText, stripColorCodes } from '../utils/minecraft.js';
 import { createMineflayerProxyConnect, maskProxyUrl } from './proxy.js';
+import { discordLogger } from '../services/logging.js';
 
 const log = createLogger('mineflayer-client');
 
@@ -515,6 +516,18 @@ export class MineflayerManager extends EventEmitter {
           if (!this.connectTime) this.connectTime = Date.now();
 
           log.info('Mineflayer bot spawned into game world');
+          discordLogger
+            .logGlobalEvent(
+              'MINEFLAYER',
+              'Mineflayer Bot Connected & Spawned',
+              {
+                Username: this.currentUsername || 'Unknown',
+                Server: `${env.MINEFLAYER_HOST}:${env.MINEFLAYER_PORT}`,
+                Proxy: this.currentProxyUrl ? maskProxyUrl(this.currentProxyUrl) : 'Direct TCP',
+              },
+              'INFO'
+            )
+            .catch(() => {});
 
           // Reset reconnect attempts after staying connected stably for 30s
           if (this.stableTimer) clearTimeout(this.stableTimer);
@@ -741,6 +754,19 @@ export class MineflayerManager extends EventEmitter {
     this.cleanupBot();
     this.emit('disconnected', reason);
 
+    discordLogger
+      .logGlobalEvent(
+        'MINEFLAYER',
+        'Mineflayer Bot Disconnected',
+        {
+          Username: this.currentUsername || 'Unknown',
+          Phase: previousPhase,
+          Reason: reason,
+        },
+        'WARN'
+      )
+      .catch(() => {});
+
     // Auto-reconnect handling with exponential backoff and circuit breaker
     if (this.autoReconnectEnabled && this.currentUsername) {
       this.reconnectAttempts++;
@@ -756,6 +782,19 @@ export class MineflayerManager extends EventEmitter {
           },
           'Circuit breaker TRIPPED: stopped aggressive reconnect loop after 5 consecutive failures. Use /owneraccount connect or /owneraccount reconnect to resume.'
         );
+        discordLogger
+          .logGlobalEvent(
+            'MINEFLAYER',
+            'Circuit Breaker Tripped (Auto-Reconnect Paused)',
+            {
+              Username: this.currentUsername || 'Unknown',
+              Attempts: `${this.reconnectAttempts}/${MineflayerManager.MAX_RECONNECT_ATTEMPTS}`,
+              LastPhase: previousPhase,
+              Reason: reason,
+            },
+            'ERROR'
+          )
+          .catch(() => {});
         this.emit('circuitBreakerTripped', {
           attempts: this.reconnectAttempts,
           reason,

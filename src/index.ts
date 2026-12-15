@@ -13,6 +13,7 @@ import { mineflayerManager } from './mineflayer/client.js';
 import { mineflayerSecurity } from './mineflayer/security.js';
 import './mineflayer/chat.js';
 import './services/events.js';
+import { discordLogger } from './services/logging.js';
 import {
   playerPollingQueue,
   auctionPollingQueue,
@@ -222,6 +223,17 @@ async function bootstrap() {
   // 6. Connect Discord client
   try {
     await client.login(env.DISCORD_TOKEN);
+    discordLogger
+      .logGlobalEvent(
+        'SYSTEM',
+        'SkyPvP Utils Bot Started',
+        {
+          Tag: client.user?.tag || 'Unknown',
+          Guilds: client.guilds.cache.size,
+        },
+        'INFO'
+      )
+      .catch(() => {});
   } catch (err: any) {
     log.error({ err: err?.message }, 'Failed to log in to Discord gateway');
     process.exit(1);

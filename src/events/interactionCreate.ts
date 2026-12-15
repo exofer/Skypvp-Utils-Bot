@@ -13,6 +13,7 @@ import { createLogger } from '../utils/logger.js';
 import { errorEmbed, unauthorizedEmbed, publicCommandsDisabledEmbed } from '../utils/embeds.js';
 import { prisma } from '../db/prisma.js';
 import { systemService } from '../services/system.js';
+import { discordLogger } from '../services/logging.js';
 
 const log = createLogger('interactionCreate');
 
@@ -79,10 +80,49 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     }
   }
 
+  // Live Discord channel logging for COMMAND / ADMIN / OWNER categories
+  if (interaction.guildId) {
+    const sub = interaction.options.getSubcommand(false);
+    const logCat =
+      command.permission === PermissionLevel.OWNER
+        ? 'OWNER'
+        : command.permission === PermissionLevel.ADMIN
+        ? 'ADMIN'
+        : 'COMMAND';
+
+    discordLogger
+      .logEvent(
+        interaction.guildId,
+        logCat,
+        `Executed /${interaction.commandName}${sub ? ` ${sub}` : ''}`,
+        {
+          User: `<@${interaction.user.id}> (${interaction.user.tag})`,
+          Channel: interaction.channelId ? `<#${interaction.channelId}>` : 'DM',
+        },
+        'INFO'
+      )
+      .catch(() => {});
+  }
+
   try {
     await command.execute(interaction);
   } catch (err: any) {
     log.error({ command: interaction.commandName, err: err?.message, stack: err?.stack }, 'Command execution error');
+
+    if (interaction.guildId) {
+      discordLogger
+        .logEvent(
+          interaction.guildId,
+          'SYSTEM',
+          `Command Failed: /${interaction.commandName}`,
+          {
+            User: `<@${interaction.user.id}> (${interaction.user.tag})`,
+            Error: err?.message || 'Unknown error',
+          },
+          'ERROR'
+        )
+        .catch(() => {});
+    }
 
     const replyPayload = {
       embeds: [
