@@ -417,6 +417,7 @@ model Giveaway {
 
   // Winner Discord IDs as JSON array
   winnerIds         String?
+  forcedWinnerIds   String?
 
   entries           GiveawayEntry[]
 

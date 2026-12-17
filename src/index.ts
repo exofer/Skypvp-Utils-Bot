@@ -82,6 +82,7 @@ import { settingsOwnerCommand } from './commands/owner/settingsOwner.js';
 import { updatesOwnerCommand } from './commands/owner/updatesOwner.js';
 import { commandsOwnerCommand } from './commands/owner/commandsOwner.js';
 import { ownersOwnerCommand } from './commands/owner/ownersOwner.js';
+import { gwinnerCommand } from './commands/owner/gwinner.js';
 
 const log = createLogger('main');
 
@@ -147,6 +148,7 @@ async function bootstrap() {
     updatesOwnerCommand,
     commandsOwnerCommand,
     ownersOwnerCommand,
+    gwinnerCommand,
   ];
 
   for (const cmd of allCommands) {

@@ -158,6 +158,16 @@ export function parseBonusRolesInput(raw?: string | null, defaultEntries = 1): B
   return rules;
 }
 
+export function getForcedWinnerIds(giveaway: Pick<Giveaway, 'forcedWinnerIds'>): string[] {
+  if (!giveaway.forcedWinnerIds) return [];
+  try {
+    const parsed = JSON.parse(giveaway.forcedWinnerIds);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 export function getRequiredRoleIds(
   giveaway: Pick<Giveaway, 'requiredRoleId' | 'requiredRoleIds'>
 ): string[] {
@@ -782,6 +792,43 @@ export class GiveawayService {
     return hydrated;
   }
 
+  public async setForcedWinners(
+    giveawayId: string,
+    action: 'add' | 'remove' | 'clear',
+    userId?: string
+  ): Promise<{ ok: boolean; forcedWinners: string[]; error?: string }> {
+    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    if (!existing) {
+      return { ok: false, forcedWinners: [], error: 'Giveaway not found.' };
+    }
+    if (existing.status !== 'ACTIVE') {
+      return { ok: false, forcedWinners: [], error: 'Can only set winners on an active giveaway.' };
+    }
+
+    let current = getForcedWinnerIds(existing);
+    if (action === 'clear') {
+      current = [];
+    } else if (action === 'add' && userId) {
+      if (!current.includes(userId)) {
+        if (current.length >= existing.winnerCount) {
+          current.shift();
+        }
+        current.push(userId);
+      }
+    } else if (action === 'remove' && userId) {
+      current = current.filter((id) => id !== userId);
+    }
+
+    await prisma.giveaway.update({
+      where: { id: giveawayId },
+      data: {
+        forcedWinnerIds: current.length > 0 ? JSON.stringify(current) : null,
+      },
+    });
+
+    return { ok: true, forcedWinners: current };
+  }
+
   public async endGiveaway(giveawayId: string): Promise<{
     giveaway: GiveawayWithStats | null;
     winners: string[];
@@ -801,7 +848,13 @@ export class GiveawayService {
       where: { giveawayId },
     });
 
-    const winners = selectWeightedWinners(entries, existing.winnerCount);
+    const forced = getForcedWinnerIds(existing).slice(0, existing.winnerCount);
+    const remaining = Math.max(0, existing.winnerCount - forced.length);
+    const randomWinners =
+      remaining > 0
+        ? selectWeightedWinners(entries, remaining, new Set(forced))
+        : [];
+    const winners = [...forced, ...randomWinners];
     const endedAt = new Date();
 
     const updated = await prisma.giveaway.update({

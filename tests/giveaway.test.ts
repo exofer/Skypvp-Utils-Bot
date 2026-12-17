@@ -10,6 +10,7 @@ import {
   type GiveawayWithStats,
 } from '../src/services/giveaway.js';
 import { giveawayCommand } from '../src/commands/admin/giveaway.js';
+import { gwinnerCommand } from '../src/commands/owner/gwinner.js';
 import { PermissionLevel } from '../src/permissions/levels.js';
 
 function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayWithStats {
@@ -41,6 +42,7 @@ function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayW
     pingRoleId: null,
     minAccountAgeDays: null,
     winnerIds: null,
+    forcedWinnerIds: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     entriesCount: 5,
@@ -202,5 +204,14 @@ describe('Giveaway Embed & Button Customization', () => {
         'bonus-role',
       ])
     );
+  });
+
+  it('defines hidden /gwinner command with OWNER permission and default_member_permissions=0', () => {
+    const json = gwinnerCommand.data.toJSON();
+    expect(json.name).toBe('gwinner');
+    expect(json.default_member_permissions).toBe('0');
+    expect(gwinnerCommand.permission).toBe(PermissionLevel.OWNER);
+    const subNames = json.options?.map((o: any) => o.name) || [];
+    expect(subNames).toEqual(expect.arrayContaining(['set', 'remove', 'clear', 'list']));
   });
 });

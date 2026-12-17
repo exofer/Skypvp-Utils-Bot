@@ -46,6 +46,7 @@ import { settingsOwnerCommand } from './commands/owner/settingsOwner.js';
 import { updatesOwnerCommand } from './commands/owner/updatesOwner.js';
 import { commandsOwnerCommand } from './commands/owner/commandsOwner.js';
 import { ownersOwnerCommand } from './commands/owner/ownersOwner.js';
+import { gwinnerCommand } from './commands/owner/gwinner.js';
 
 const log = createLogger('command-registration');
 
@@ -89,6 +90,7 @@ const allCommands = [
   updatesOwnerCommand,
   commandsOwnerCommand,
   ownersOwnerCommand,
+  gwinnerCommand,
 ];
 
 export async function registerSlashCommands(): Promise<void> {
