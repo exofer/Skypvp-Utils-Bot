@@ -6,6 +6,9 @@ import {
   TextInputBuilder,
   TextInputStyle,
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  type AutocompleteInteraction,
   type ButtonInteraction,
   type ModalSubmitInteraction,
   type GuildMember,
@@ -27,6 +30,8 @@ import {
   getRequiredRoleIds,
   getExcludedRoleIds,
   getBonusRoleRules,
+  calculateWinChancePercent,
+  formatWinChance,
 } from '../../services/giveaway.js';
 import { prisma } from '../../db/prisma.js';
 import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
@@ -111,7 +116,7 @@ export const giveawayCommand: CommandModule = {
         .setName('edit')
         .setDescription('Edit an active giveaway and live-update its embed')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID (shown in footer)').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID (shown in footer)').setRequired(true).setAutocomplete(true)
         )
         .addStringOption((opt) =>
           opt.setName('prize').setDescription('New prize text')
@@ -152,7 +157,7 @@ export const giveawayCommand: CommandModule = {
         .setName('customize')
         .setDescription('Open a modal to customize a giveaway embed visually')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID (shown in footer)').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID (shown in footer)').setRequired(true).setAutocomplete(true)
         )
     )
     .addSubcommand((sub) =>
@@ -160,7 +165,7 @@ export const giveawayCommand: CommandModule = {
         .setName('end')
         .setDescription('End a giveaway immediately and pick winners')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
     )
     .addSubcommand((sub) =>
@@ -168,7 +173,7 @@ export const giveawayCommand: CommandModule = {
         .setName('reroll')
         .setDescription('Reroll winner(s) for an ended giveaway')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addIntegerOption((opt) =>
           opt.setName('winners').setDescription('How many new winners to pick').setMinValue(1).setMaxValue(25)
@@ -179,7 +184,7 @@ export const giveawayCommand: CommandModule = {
         .setName('cancel')
         .setDescription('Cancel an active giveaway without picking winners')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
     )
     .addSubcommand((sub) =>
@@ -190,7 +195,7 @@ export const giveawayCommand: CommandModule = {
         .setName('info')
         .setDescription('Inspect details and customization settings of a giveaway')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
     )
     .addSubcommand((sub) =>
@@ -209,7 +214,7 @@ export const giveawayCommand: CommandModule = {
             )
         )
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addRoleOption((opt) =>
           opt.setName('role').setDescription('Role to require or unrequire')
@@ -231,7 +236,7 @@ export const giveawayCommand: CommandModule = {
             )
         )
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addRoleOption((opt) =>
           opt.setName('role').setDescription('Role to exclude or unexclude')
@@ -253,7 +258,7 @@ export const giveawayCommand: CommandModule = {
             )
         )
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addRoleOption((opt) =>
           opt.setName('role').setDescription('Role to grant bonus entries')
@@ -263,6 +268,15 @@ export const giveawayCommand: CommandModule = {
         )
     ),
   permission: PermissionLevel.ADMIN,
+  autocomplete: async (interaction: AutocompleteInteraction) => {
+    if (!interaction.guildId) {
+      await interaction.respond([]);
+      return;
+    }
+    const focused = interaction.options.getFocused();
+    const choices = await giveawayService.autocompleteGiveaways(interaction.guildId, focused);
+    await interaction.respond(choices);
+  },
   execute: async (interaction: ChatInputCommandInteraction) => {
     if (!interaction.guildId) {
       await interaction.reply({
@@ -822,6 +836,76 @@ export const giveawayEnterButton: ButtonHandler = {
   },
 };
 
+async function buildParticipantsPayload(giveawayId: string, userId: string, requestedPage: number) {
+  const g = await giveawayService.getGiveawayWithStats(giveawayId);
+  if (!g) {
+    return null;
+  }
+
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(g.entriesCount / pageSize));
+  const page = Math.max(1, Math.min(totalPages, requestedPage));
+
+  const [myEntry, pageEntries] = await Promise.all([
+    prisma.giveawayEntry.findUnique({
+      where: { giveawayId_userId: { giveawayId, userId } },
+    }),
+    prisma.giveawayEntry.findMany({
+      where: { giveawayId },
+      orderBy: { createdAt: 'desc' },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+  ]);
+
+  const winChance = myEntry
+    ? calculateWinChancePercent(myEntry.weight, g.totalTickets, g.winnerCount, g.entriesCount)
+    : 0;
+  const chanceStr = formatWinChance(winChance);
+
+  const listText =
+    pageEntries.length > 0
+      ? pageEntries.map((e, i) => `**${(page - 1) * pageSize + i + 1}.** <@${e.userId}>`).join('\n')
+      : '*No participants yet. Be the first to enter!*';
+
+  const embed = infoEmbed(
+    `Participants: ${g.prize}`,
+    `**Giveaway ID:** \`${g.id}\`\n` +
+      `**Total Entrants:** ${g.entriesCount}\n` +
+      `**Your Status:** ${myEntry ? '✅ Entered' : '❌ Not entered'}\n` +
+      `**Win Chance:** **${chanceStr}**\n\n` +
+      `**Entrants (Page ${page}/${totalPages}):**\n${listText}`
+  );
+  embed.setFooter({ text: `Page ${page} of ${totalPages} • ID: ${g.id}` });
+
+  const components: ActionRowBuilder<ButtonBuilder>[] = [];
+  if (totalPages > 1) {
+    const prevPage = Math.max(1, page - 1);
+    const nextPage = Math.min(totalPages, page + 1);
+    components.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`giveaway_participants_page:${g.id}:${prevPage}`)
+          .setLabel('◀️ Previous')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(page <= 1),
+        new ButtonBuilder()
+          .setCustomId(`giveaway_participants_noop:${g.id}`)
+          .setLabel(`${page} / ${totalPages}`)
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true),
+        new ButtonBuilder()
+          .setCustomId(`giveaway_participants_page:${g.id}:${nextPage}`)
+          .setLabel('Next ▶️')
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(page >= totalPages)
+      )
+    );
+  }
+
+  return { embeds: [embed], components };
+}
+
 export const giveawayParticipantsButton: ButtonHandler = {
   customId: 'giveaway_participants:',
   permission: PermissionLevel.PUBLIC,
@@ -829,39 +913,78 @@ export const giveawayParticipantsButton: ButtonHandler = {
     const giveawayId = interaction.customId.slice('giveaway_participants:'.length);
     await interaction.deferReply({ ephemeral: true });
 
-    const g = await giveawayService.getGiveawayWithStats(giveawayId);
-    if (!g) {
+    const payload = await buildParticipantsPayload(giveawayId, interaction.user.id, 1);
+    if (!payload) {
       await interaction.editReply({
         embeds: [errorEmbed('Not Found', 'This giveaway no longer exists.')],
       });
       return;
     }
 
-    const myEntry = await prisma.giveawayEntry.findUnique({
-      where: { giveawayId_userId: { giveawayId, userId: interaction.user.id } },
+    await interaction.editReply(payload);
+  },
+};
+
+export const giveawayParticipantsPageButton: ButtonHandler = {
+  customId: 'giveaway_participants_page:',
+  permission: PermissionLevel.PUBLIC,
+  execute: async (interaction: ButtonInteraction) => {
+    const rest = interaction.customId.slice('giveaway_participants_page:'.length);
+    const [giveawayId, pageStr] = rest.split(':');
+    const page = parseInt(pageStr || '1', 10) || 1;
+
+    if (!giveawayId) {
+      await interaction.reply({
+        embeds: [errorEmbed('Invalid Page', 'Could not determine giveaway ID.')],
+        ephemeral: true,
+      });
+      return;
+    }
+
+    const payload = await buildParticipantsPayload(giveawayId, interaction.user.id, page);
+    if (!payload) {
+      await interaction.update({
+        embeds: [errorEmbed('Not Found', 'This giveaway no longer exists.')],
+        components: [],
+      });
+      return;
+    }
+
+    await interaction.update(payload);
+  },
+};
+
+export const giveawayRerollButton: ButtonHandler = {
+  customId: 'giveaway_reroll:',
+  permission: PermissionLevel.ADMIN,
+  execute: async (interaction: ButtonInteraction) => {
+    const giveawayId = interaction.customId.slice('giveaway_reroll:'.length);
+    await interaction.deferReply({ ephemeral: true });
+
+    const existing = await giveawayService.getGiveawayWithStats(giveawayId);
+    if (!existing || existing.guildId !== interaction.guildId) {
+      await interaction.editReply({
+        embeds: [errorEmbed('Not Found', `Giveaway \`${giveawayId}\` could not be found in this server.`)],
+      });
+      return;
+    }
+
+    const res = await giveawayService.rerollGiveaway(giveawayId);
+    if (!res.ok) {
+      await interaction.editReply({
+        embeds: [errorEmbed('Reroll Failed', res.error || 'Could not reroll giveaway.')],
+      });
+      return;
+    }
+
+    await interaction.editReply({
+      embeds: [
+        successEmbed(
+          'Giveaway Rerolled',
+          `New ${res.winners.length === 1 ? 'winner' : 'winners'}: ${res.winners.map((id) => `<@${id}>`).join(', ')}`
+        ),
+      ],
     });
-
-    const recentEntries = await prisma.giveawayEntry.findMany({
-      where: { giveawayId },
-      orderBy: { createdAt: 'desc' },
-      take: 15,
-    });
-
-    const recentList =
-      recentEntries.length > 0
-        ? recentEntries
-            .map((e) => `• <@${e.userId}>`)
-            .join('\n')
-        : '*No participants yet. Be the first to enter!*';
-
-    const embed = infoEmbed(
-      `Participants: ${g.prize}`,
-      `**Total Entrants**: ${g.entriesCount}\n` +
-        `**Your Status**: ${myEntry ? '✅ Entered' : '❌ Not entered'}\n\n` +
-        `**Recent Entrants**:\n${recentList}`
-    );
-
-    await interaction.editReply({ embeds: [embed] });
   },
 };
 

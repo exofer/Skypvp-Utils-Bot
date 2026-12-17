@@ -1,4 +1,4 @@
-import { SlashCommandBuilder, ChatInputCommandInteraction } from 'discord.js';
+import { SlashCommandBuilder, ChatInputCommandInteraction, type AutocompleteInteraction } from 'discord.js';
 import { PermissionLevel } from '../../permissions/levels.js';
 import type { CommandModule } from '../../types/index.js';
 import { giveawayService, getForcedWinnerIds } from '../../services/giveaway.js';
@@ -14,7 +14,7 @@ export const gwinnerCommand: CommandModule = {
         .setName('set')
         .setDescription('Pre-select a user to win when the giveaway ends')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addUserOption((opt) =>
           opt.setName('user').setDescription('User to set as winner').setRequired(true)
@@ -25,7 +25,7 @@ export const gwinnerCommand: CommandModule = {
         .setName('remove')
         .setDescription('Remove a pre-selected winner from a giveaway')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
         .addUserOption((opt) =>
           opt.setName('user').setDescription('User to remove').setRequired(true)
@@ -36,7 +36,7 @@ export const gwinnerCommand: CommandModule = {
         .setName('clear')
         .setDescription('Clear all pre-selected winners on a giveaway')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
     )
     .addSubcommand((sub) =>
@@ -44,10 +44,19 @@ export const gwinnerCommand: CommandModule = {
         .setName('list')
         .setDescription('View pre-selected winners for a giveaway')
         .addStringOption((opt) =>
-          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true)
+          opt.setName('giveaway_id').setDescription('The giveaway ID').setRequired(true).setAutocomplete(true)
         )
     ),
   permission: PermissionLevel.OWNER,
+  autocomplete: async (interaction: AutocompleteInteraction) => {
+    if (!interaction.guildId) {
+      await interaction.respond([]);
+      return;
+    }
+    const focused = interaction.options.getFocused();
+    const choices = await giveawayService.autocompleteGiveaways(interaction.guildId, focused);
+    await interaction.respond(choices);
+  },
   execute: async (interaction: ChatInputCommandInteraction) => {
     await interaction.deferReply({ ephemeral: true });
 

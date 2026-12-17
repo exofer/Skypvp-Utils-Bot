@@ -7,6 +7,8 @@ import {
   selectWeightedWinners,
   buildGiveawayEmbed,
   buildGiveawayComponents,
+  calculateWinChancePercent,
+  formatWinChance,
   type GiveawayWithStats,
 } from '../src/services/giveaway.js';
 import { giveawayCommand } from '../src/commands/admin/giveaway.js';
@@ -182,6 +184,18 @@ describe('Giveaway Embed & Button Customization', () => {
     const rows = buildGiveawayComponents(g);
     const btnJson = rows[0]!.components[0]!.toJSON() as any;
     expect(btnJson.disabled).toBe(true);
+    const rerollBtnJson = rows[0]!.components[2]!.toJSON() as any;
+    expect(rerollBtnJson.custom_id).toBe(`giveaway_reroll:${g.id}`);
+  });
+
+  it('calculates and formats win chance percentages accurately', () => {
+    expect(calculateWinChancePercent(0, 10, 1, 10)).toBe(0);
+    expect(calculateWinChancePercent(2, 10, 1, 10)).toBeCloseTo(20, 2);
+    expect(calculateWinChancePercent(1, 5, 5, 5)).toBe(100);
+    expect(formatWinChance(20)).toBe('20%');
+    expect(formatWinChance(0.002)).toBe('< 0.01%');
+    expect(typeof giveawayCommand.autocomplete).toBe('function');
+    expect(typeof gwinnerCommand.autocomplete).toBe('function');
   });
 
   it('defines /giveaway command with all subcommands and ADMIN permission', () => {

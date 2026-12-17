@@ -1,6 +1,7 @@
 import {
   type Interaction,
   type ChatInputCommandInteraction,
+  type AutocompleteInteraction,
   type ButtonInteraction,
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
@@ -21,6 +22,8 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
   try {
     if (interaction.isChatInputCommand()) {
       await handleCommand(interaction);
+    } else if (interaction.isAutocomplete()) {
+      await handleAutocomplete(interaction);
     } else if (interaction.isButton()) {
       await handleButton(interaction);
     } else if (interaction.isModalSubmit()) {
@@ -30,6 +33,16 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     }
   } catch (err: any) {
     log.error({ err: err?.message ?? err }, 'Unhandled error during interaction processing');
+  }
+}
+
+async function handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
+  const command = commands.get(interaction.commandName);
+  if (!command?.autocomplete) return;
+  try {
+    await command.autocomplete(interaction);
+  } catch (err: any) {
+    log.debug({ command: interaction.commandName, err: err?.message }, 'Autocomplete error');
   }
 }
 

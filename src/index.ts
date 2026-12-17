@@ -65,6 +65,8 @@ import {
   giveawayCommand,
   giveawayEnterButton,
   giveawayParticipantsButton,
+  giveawayParticipantsPageButton,
+  giveawayRerollButton,
   giveawayCustomizeModal,
 } from './commands/admin/giveaway.js';
 import { vanityCommand } from './commands/admin/vanity.js';
@@ -156,6 +158,8 @@ async function bootstrap() {
   }
   registerButtonHandler(giveawayEnterButton);
   registerButtonHandler(giveawayParticipantsButton);
+  registerButtonHandler(giveawayParticipantsPageButton);
+  registerButtonHandler(giveawayRerollButton);
   registerModalHandler(giveawayCustomizeModal);
   log.info({ count: allCommands.length }, 'Loaded slash commands into memory');
 

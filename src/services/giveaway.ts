@@ -224,6 +224,34 @@ export function getBonusRoleRules(
 }
 
 /**
+ * Calculate a user's approximate probability (0-100) of winning at least one slot.
+ */
+export function calculateWinChancePercent(
+  userWeight: number,
+  totalTickets: number,
+  winnerCount: number,
+  totalEntrants: number
+): number {
+  if (userWeight <= 0 || totalTickets <= 0 || winnerCount <= 0 || totalEntrants <= 0) {
+    return 0;
+  }
+  if (totalEntrants <= winnerCount) {
+    return 100;
+  }
+  const singleDrawProb = Math.min(1, userWeight / totalTickets);
+  const draws = Math.min(winnerCount, totalEntrants);
+  const winProb = 1 - Math.pow(1 - singleDrawProb, draws);
+  return Math.min(100, Math.max(0, winProb * 100));
+}
+
+export function formatWinChance(percent: number): string {
+  if (percent <= 0) return '0%';
+  if (percent < 0.01) return '< 0.01%';
+  if (percent >= 99.995) return '100%';
+  return `${percent.toFixed(2).replace(/\.?0+$/, '')}%`;
+}
+
+/**
  * Select up to `winnerCount` unique winners from weighted entries using Fisher-Yates / weighted sampling.
  */
 export function selectWeightedWinners(
@@ -416,7 +444,18 @@ export function buildGiveawayComponents(giveaway: GiveawayWithStats): ActionRowB
     .setEmoji('👥')
     .setStyle(ButtonStyle.Secondary);
 
-  return [new ActionRowBuilder<ButtonBuilder>().addComponents(enterBtn, infoBtn)];
+  const buttons: ButtonBuilder[] = [enterBtn, infoBtn];
+
+  if (giveaway.status === 'ENDED') {
+    const rerollBtn = new ButtonBuilder()
+      .setCustomId(`giveaway_reroll:${giveaway.id}`)
+      .setLabel('Reroll')
+      .setEmoji('🎲')
+      .setStyle(ButtonStyle.Secondary);
+    buttons.push(rerollBtn);
+  }
+
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)];
 }
 
 function safeParseWinnerIds(raw: string): string[] {
@@ -934,6 +973,37 @@ export class GiveawayService {
     return hydrated;
   }
 
+  public async autocompleteGiveaways(
+    guildId: string,
+    query: string
+  ): Promise<Array<{ name: string; value: string }>> {
+    const trimmed = query.trim();
+    const giveaways = await prisma.giveaway.findMany({
+      where: {
+        guildId,
+        ...(trimmed
+          ? {
+              OR: [
+                { prize: { contains: trimmed } },
+                { id: { contains: trimmed } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [
+        { status: 'asc' }, // ACTIVE comes before CANCELLED/ENDED alphabetically
+        { createdAt: 'desc' },
+      ],
+      take: 20,
+    });
+
+    return giveaways.map((g) => {
+      const tag = g.status === 'ACTIVE' ? '🟢 ACTIVE' : g.status === 'ENDED' ? '🏁 ENDED' : '🚫 CANCELLED';
+      const label = `${g.prize} (${tag}) — ${g.id}`.slice(0, 100);
+      return { name: label, value: g.id };
+    });
+  }
+
   public async processExpiredGiveaways(): Promise<number> {
     const due = await prisma.giveaway.findMany({
       where: {
@@ -1014,9 +1084,18 @@ export class GiveawayService {
         .setFooter({ text: `Giveaway ID: ${giveaway.id}` })
         .setTimestamp();
 
+      const rerollRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`giveaway_reroll:${giveaway.id}`)
+          .setLabel('Reroll Winner')
+          .setEmoji('🎲')
+          .setStyle(ButtonStyle.Secondary)
+      );
+
       await (channel as any).send({
         content: mentions,
         embeds: [embed],
+        components: [rerollRow],
         allowedMentions: { users: winners },
       });
     } catch (err: any) {

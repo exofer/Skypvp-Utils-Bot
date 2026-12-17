@@ -3,6 +3,7 @@ import type {
   SlashCommandSubcommandsOnlyBuilder,
   SlashCommandOptionsOnlyBuilder,
   ChatInputCommandInteraction,
+  AutocompleteInteraction,
   ButtonInteraction,
   ModalSubmitInteraction,
   StringSelectMenuInteraction,
@@ -20,6 +21,7 @@ export interface CommandModule {
     | Omit<SlashCommandBuilder, 'addSubcommand' | 'addSubcommandGroup'>;
   permission: PermissionLevel;
   execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
+  autocomplete?: (interaction: AutocompleteInteraction) => Promise<void>;
 }
 
 /**
