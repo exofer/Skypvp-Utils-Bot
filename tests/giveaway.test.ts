@@ -44,6 +44,7 @@ function makeMockGiveaway(overrides: Partial<GiveawayWithStats> = {}): GiveawayW
     pingRoleId: null,
     minAccountAgeDays: null,
     winnerIds: null,
+    winnerHistoryIds: null,
     forcedWinnerIds: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -67,6 +68,7 @@ describe('Giveaway Duration & Color Parsing', () => {
     expect(parseGiveawayDuration('5s')).toBeNull(); // below 10s minimum
     expect(parseGiveawayDuration('45d')).toBeNull(); // above 30d maximum
     expect(parseGiveawayDuration('2h foo')).toBeNull();
+    expect(parseGiveawayDuration('-1 d')).toBeNull();
   });
 
   it('parses hex colors and named presets', () => {
@@ -75,6 +77,7 @@ describe('Giveaway Duration & Color Parsing', () => {
     expect(parseEmbedColor('gold')).toBe(0xfee75c);
     expect(parseEmbedColor('PURPLE')).toBe(0x9b59b6);
     expect(parseEmbedColor('notacolor')).toBeNull();
+    expect(parseEmbedColor('constructor')).toBeNull();
   });
 
   it('parses single and multiple excluded role IDs and bonus role rules', () => {

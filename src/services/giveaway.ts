@@ -3,10 +3,9 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
-  type GuildMember,
   type TextBasedChannel,
 } from 'discord.js';
-import type { Giveaway, GiveawayEntry } from '@prisma/client';
+import type { Giveaway, Prisma } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { client } from '../bot.js';
 import { APP, COLORS, EMBED_LIMITS } from '../config/constants.js';
@@ -47,26 +46,19 @@ export function parseGiveawayDuration(input: string): number | null {
 
   const regex = /(\d+)\s*(w|weeks?|d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/gi;
   let totalMs = 0;
-  let matchedChars = 0;
+  if (trimmed.replace(regex, '').trim()) return null;
   let match: RegExpExecArray | null;
 
   while ((match = regex.exec(trimmed)) !== null) {
     const val = parseInt(match[1]!, 10);
     const unit = match[2]!.toLowerCase();
-    if (isNaN(val) || val <= 0) continue;
-    matchedChars += match[0].length;
+    if (val === 0) continue;
 
     if (unit.startsWith('w')) totalMs += val * 7 * 86_400_000;
     else if (unit.startsWith('d')) totalMs += val * 86_400_000;
     else if (unit.startsWith('h')) totalMs += val * 3_600_000;
     else if (unit.startsWith('m')) totalMs += val * 60_000;
     else if (unit.startsWith('s')) totalMs += val * 1_000;
-  }
-
-  // Ensure the entire input only consisted of valid duration tokens & whitespace
-  if (matchedChars === 0 || trimmed.replace(/\s+/g, '').length !== matchedChars - (trimmed.match(/\s+/g)?.length ? 0 : 0)) {
-    const stripped = trimmed.replace(regex, '').trim();
-    if (stripped.length > 0) return null;
   }
 
   if (totalMs < MIN_DURATION_MS || totalMs > MAX_DURATION_MS) {
@@ -84,7 +76,7 @@ export function parseEmbedColor(input?: string | null): number | null {
   const cleaned = input.trim().toLowerCase();
   if (!cleaned) return null;
 
-  if (COLOR_PRESETS[cleaned] !== undefined) {
+  if (Object.hasOwn(COLOR_PRESETS, cleaned)) {
     return COLOR_PRESETS[cleaned]!;
   }
 
@@ -273,7 +265,7 @@ export function selectWeightedWinners(
 
     for (let j = 0; j < pool.length; j++) {
       roll -= pool[j]!.weight;
-      if (roll <= 0) {
+      if (roll < 0) {
         chosenIdx = j;
         break;
       }
@@ -391,7 +383,7 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
   if (rules.length > 0 && !isCancelled) {
     embed.addFields({
       name: '📋 Requirements & Bonuses',
-      value: rules.join('\n'),
+      value: truncateField(rules.join('\n'), EMBED_LIMITS.FIELD_VALUE),
       inline: false,
     });
   }
@@ -408,10 +400,10 @@ export function buildGiveawayEmbed(giveaway: GiveawayWithStats): EmbedBuilder {
   }
 
   if (isValidHttpUrl(giveaway.imageUrl)) {
-    embed.setImage(giveaway.imageUrl!);
+    embed.setImage(giveaway.imageUrl!.trim());
   }
   if (isValidHttpUrl(giveaway.thumbnailUrl)) {
-    embed.setThumbnail(giveaway.thumbnailUrl!);
+    embed.setThumbnail(giveaway.thumbnailUrl!.trim());
   }
 
   return embed;
@@ -458,7 +450,8 @@ export function buildGiveawayComponents(giveaway: GiveawayWithStats): ActionRowB
   return [new ActionRowBuilder<ButtonBuilder>().addComponents(...buttons)];
 }
 
-function safeParseWinnerIds(raw: string): string[] {
+function safeParseWinnerIds(raw: string | null): string[] {
+  if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
@@ -507,6 +500,12 @@ export interface UpdateGiveawayInput {
 }
 
 export class GiveawayService {
+  private async lockGiveaway(tx: Prisma.TransactionClient, id: string): Promise<Giveaway | null> {
+    // Start with a write so SQLite can serialize entry changes and draws.
+    await tx.$executeRaw`UPDATE "Giveaway" SET "id" = "id" WHERE "id" = ${id}`;
+    return tx.giveaway.findUnique({ where: { id } });
+  }
+
   private async hydrateStats(giveaway: Giveaway): Promise<GiveawayWithStats> {
     const entries = await prisma.giveawayEntry.findMany({
       where: { giveawayId: giveaway.id },
@@ -580,9 +579,6 @@ export class GiveawayService {
     });
 
     const hydrated: GiveawayWithStats = { ...created, entriesCount: 0, totalTickets: 0 };
-    const embed = buildGiveawayEmbed(hydrated);
-    const components = buildGiveawayComponents(hydrated);
-
     const isEveryone = input.pingRoleId === input.guildId;
     const content = input.pingRoleId
       ? isEveryone
@@ -595,16 +591,26 @@ export class GiveawayService {
         : { roles: [input.pingRoleId] }
       : { parse: [] };
 
-    const msg = await (channel as any).send({
-      content,
-      embeds: [embed],
-      components,
-      allowedMentions,
-    });
+    let messageId: string;
+    try {
+      if (!channel.isSendable()) throw new Error('Cannot send messages in the giveaway channel.');
+      const msg = await channel.send({
+        content,
+        embeds: [buildGiveawayEmbed(hydrated)],
+        components: buildGiveawayComponents(hydrated),
+        allowedMentions,
+      });
+      messageId = msg.id;
+    } catch (error) {
+      await prisma.giveaway.delete({ where: { id: created.id } }).catch((cleanupError) => {
+        log.warn({ giveawayId: created.id, err: cleanupError }, 'Failed to clean up unpublished giveaway');
+      });
+      throw error;
+    }
 
     const updated = await prisma.giveaway.update({
       where: { id: created.id },
-      data: { messageId: msg.id },
+      data: { messageId },
     });
 
     log.info(
@@ -618,7 +624,7 @@ export class GiveawayService {
   public async toggleEntry(
     giveawayId: string,
     userId: string,
-    member: GuildMember | null,
+    memberRoleIds: ReadonlySet<string> | null,
     userCreatedAt: Date
   ): Promise<{
     ok: boolean;
@@ -627,7 +633,24 @@ export class GiveawayService {
     entriesCount?: number;
     error?: string;
   }> {
-    const giveaway = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+    const result = await prisma.$transaction((tx) =>
+      this.changeEntry(tx, giveawayId, userId, memberRoleIds, userCreatedAt)
+    );
+    if (!result.ok) return result;
+
+    const giveaway = await this.getGiveawayWithStats(giveawayId);
+    if (giveaway) await this.syncMessage(giveaway);
+    return { ...result, entriesCount: giveaway?.entriesCount };
+  }
+
+  private async changeEntry(
+    tx: Prisma.TransactionClient,
+    giveawayId: string,
+    userId: string,
+    memberRoleIds: ReadonlySet<string> | null,
+    userCreatedAt: Date
+  ): Promise<{ ok: true; action: 'entered' | 'left'; weight?: number } | { ok: false; error: string }> {
+    const giveaway = await this.lockGiveaway(tx, giveawayId);
     if (!giveaway) {
       return { ok: false, error: 'This giveaway no longer exists.' };
     }
@@ -635,32 +658,31 @@ export class GiveawayService {
       return { ok: false, error: 'This giveaway has already ended.' };
     }
 
-    const existing = await prisma.giveawayEntry.findUnique({
+    const existing = await tx.giveawayEntry.findUnique({
       where: { giveawayId_userId: { giveawayId, userId } },
     });
 
     if (existing) {
-      await prisma.giveawayEntry.delete({ where: { id: existing.id } });
-      const hydrated = await this.hydrateStats(giveaway);
-      await this.syncMessage(hydrated);
-      return { ok: true, action: 'left', entriesCount: hydrated.entriesCount };
+      await tx.giveawayEntry.delete({ where: { id: existing.id } });
+      return { ok: true, action: 'left' };
     }
 
     // Validate entry requirements
     const excludedRoles = getExcludedRoleIds(giveaway);
-    if (excludedRoles.length > 0 && member?.roles?.cache) {
-      const matchedExcluded = excludedRoles.find((id) => member.roles.cache.has(id));
-      if (matchedExcluded) {
-        return {
-          ok: false,
-          error: `Users with the <@&${matchedExcluded}> role are excluded from entering this giveaway.`,
-        };
-      }
+    if (excludedRoles.length > 0 && !memberRoleIds) {
+      return { ok: false, error: 'Could not verify your server roles. Please try again.' };
+    }
+    const matchedExcluded = excludedRoles.find((id) => memberRoleIds?.has(id));
+    if (matchedExcluded) {
+      return {
+        ok: false,
+        error: `Users with the <@&${matchedExcluded}> role are excluded from entering this giveaway.`,
+      };
     }
 
     const requiredRoles = getRequiredRoleIds(giveaway);
     if (requiredRoles.length > 0) {
-      const missingRole = requiredRoles.find((id) => !(member?.roles?.cache?.has(id) ?? false));
+      const missingRole = requiredRoles.find((id) => !memberRoleIds?.has(id));
       if (missingRole) {
         return {
           ok: false,
@@ -681,32 +703,25 @@ export class GiveawayService {
 
     let weight = 1;
     const bonusRules = getBonusRoleRules(giveaway);
-    if (bonusRules.length > 0 && member?.roles?.cache) {
-      for (const rule of bonusRules) {
-        if (member.roles.cache.has(rule.roleId)) {
-          weight += rule.entries;
-        }
+    for (const rule of bonusRules) {
+      if (memberRoleIds?.has(rule.roleId)) {
+        weight += rule.entries;
       }
     }
 
-    await prisma.giveawayEntry.create({
+    await tx.giveawayEntry.create({
       data: { giveawayId, userId, weight },
     });
 
-    const hydrated = await this.hydrateStats(giveaway);
-    await this.syncMessage(hydrated);
-
-    return { ok: true, action: 'entered', weight, entriesCount: hydrated.entriesCount };
+    return { ok: true, action: 'entered', weight };
   }
 
   public async editGiveaway(
     giveawayId: string,
-    updates: UpdateGiveawayInput
+    updates: UpdateGiveawayInput,
+    activeOnly = false
   ): Promise<GiveawayWithStats | null> {
-    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
-    if (!existing) return null;
-
-    const data: Record<string, any> = {};
+    const data: Prisma.GiveawayUpdateInput = {};
     if (updates.prize !== undefined) data.prize = updates.prize;
     if (updates.description !== undefined) data.description = updates.description;
     if (updates.title !== undefined) data.title = updates.title;
@@ -719,16 +734,17 @@ export class GiveawayService {
     if (updates.winnerCount !== undefined) {
       data.winnerCount = Math.max(1, Math.min(25, updates.winnerCount));
     }
-    if (updates.addDurationMs !== undefined && existing.status === 'ACTIVE') {
-      const baseTime = Math.max(Date.now(), existing.endsAt.getTime());
-      data.endsAt = new Date(baseTime + updates.addDurationMs);
-    }
-
-    const updated = await prisma.giveaway.update({
-      where: { id: giveawayId },
-      data,
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await this.lockGiveaway(tx, giveawayId);
+      if (!existing || (activeOnly && existing.status !== 'ACTIVE')) return null;
+      if (updates.addDurationMs !== undefined && existing.status === 'ACTIVE') {
+        const baseTime = Math.max(Date.now(), existing.endsAt.getTime());
+        data.endsAt = new Date(baseTime + updates.addDurationMs);
+      }
+      return tx.giveaway.update({ where: { id: giveawayId }, data });
     });
 
+    if (!updated) return null;
     const hydrated = await this.hydrateStats(updated);
     await this.syncMessage(hydrated);
     return hydrated;
@@ -836,81 +852,71 @@ export class GiveawayService {
     action: 'add' | 'remove' | 'clear',
     userId?: string
   ): Promise<{ ok: boolean; forcedWinners: string[]; error?: string }> {
-    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
-    if (!existing) {
-      return { ok: false, forcedWinners: [], error: 'Giveaway not found.' };
-    }
-    if (existing.status !== 'ACTIVE') {
-      return { ok: false, forcedWinners: [], error: 'Can only set winners on an active giveaway.' };
-    }
+    return prisma.$transaction(async (tx) => {
+      const existing = await this.lockGiveaway(tx, giveawayId);
+      if (!existing) {
+        return { ok: false, forcedWinners: [], error: 'Giveaway not found.' };
+      }
+      if (existing.status !== 'ACTIVE') {
+        return { ok: false, forcedWinners: [], error: 'Can only set winners on an active giveaway.' };
+      }
 
-    let current = getForcedWinnerIds(existing);
-    if (action === 'clear') {
-      current = [];
-    } else if (action === 'add' && userId) {
-      if (!current.includes(userId)) {
+      let current = getForcedWinnerIds(existing);
+      if (action === 'clear') {
+        current = [];
+      } else if (action === 'add' && userId && !current.includes(userId)) {
         if (current.length >= existing.winnerCount) {
           current.shift();
         }
         current.push(userId);
+      } else if (action === 'remove' && userId) {
+        current = current.filter((id) => id !== userId);
       }
-    } else if (action === 'remove' && userId) {
-      current = current.filter((id) => id !== userId);
-    }
 
-    await prisma.giveaway.update({
-      where: { id: giveawayId },
-      data: {
-        forcedWinnerIds: current.length > 0 ? JSON.stringify(current) : null,
-      },
+      await tx.giveaway.update({
+        where: { id: giveawayId },
+        data: { forcedWinnerIds: current.length > 0 ? JSON.stringify(current) : null },
+      });
+      return { ok: true, forcedWinners: current };
     });
-
-    return { ok: true, forcedWinners: current };
   }
 
-  public async endGiveaway(giveawayId: string): Promise<{
-    giveaway: GiveawayWithStats | null;
+  public async endGiveaway(giveawayId: string, onlyIfExpired = false): Promise<{
+    ok: boolean;
     winners: string[];
+    error?: string;
   }> {
-    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
-    if (!existing) return { giveaway: null, winners: [] };
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await this.lockGiveaway(tx, giveawayId);
+      if (!existing) return { error: 'Giveaway not found.' };
+      if (existing.status !== 'ACTIVE') return { error: 'You can only end an active giveaway.' };
+      if (onlyIfExpired && existing.endsAt > new Date()) return { error: 'This giveaway has not expired.' };
 
-    if (existing.status === 'ENDED') {
-      const hydrated = await this.hydrateStats(existing);
-      return {
-        giveaway: hydrated,
-        winners: existing.winnerIds ? safeParseWinnerIds(existing.winnerIds) : [],
-      };
-    }
-
-    const entries: GiveawayEntry[] = await prisma.giveawayEntry.findMany({
-      where: { giveawayId },
+      const entries = await tx.giveawayEntry.findMany({ where: { giveawayId } });
+      const forced = getForcedWinnerIds(existing).slice(0, existing.winnerCount);
+      const randomWinners = selectWeightedWinners(entries, existing.winnerCount - forced.length, new Set(forced));
+      const winners = [...forced, ...randomWinners];
+      const winnerIds = JSON.stringify(winners);
+      const giveaway = await tx.giveaway.update({
+        where: { id: giveawayId },
+        data: {
+          status: 'ENDED',
+          endedAt: new Date(),
+          winnerIds,
+          winnerHistoryIds: winnerIds,
+        },
+      });
+      return { giveaway, winners };
     });
 
-    const forced = getForcedWinnerIds(existing).slice(0, existing.winnerCount);
-    const remaining = Math.max(0, existing.winnerCount - forced.length);
-    const randomWinners =
-      remaining > 0
-        ? selectWeightedWinners(entries, remaining, new Set(forced))
-        : [];
-    const winners = [...forced, ...randomWinners];
-    const endedAt = new Date();
-
-    const updated = await prisma.giveaway.update({
-      where: { id: giveawayId },
-      data: {
-        status: 'ENDED',
-        endedAt,
-        winnerIds: JSON.stringify(winners),
-      },
-    });
-
-    const hydrated = await this.hydrateStats(updated);
+    if (!result.giveaway) return { ok: false, winners: [], error: result.error };
+    const { giveaway, winners } = result;
+    const hydrated = await this.hydrateStats(giveaway);
     await this.syncMessage(hydrated);
     await this.announceWinners(hydrated, winners, false);
 
     log.info({ giveawayId, winnersCount: winners.length }, 'Giveaway ended');
-    return { giveaway: hydrated, winners };
+    return { ok: true, winners };
   }
 
   public async rerollGiveaway(
@@ -922,54 +928,53 @@ export class GiveawayService {
     giveaway?: GiveawayWithStats;
     error?: string;
   }> {
-    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
-    if (!existing) {
-      return { ok: false, winners: [], error: 'Giveaway not found.' };
-    }
-    if (existing.status !== 'ENDED') {
-      return { ok: false, winners: [], error: 'You can only reroll an ended giveaway.' };
-    }
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await this.lockGiveaway(tx, giveawayId);
+      if (!existing) return { error: 'Giveaway not found.' };
+      if (existing.status !== 'ENDED') return { error: 'You can only reroll an ended giveaway.' };
 
-    const entries = await prisma.giveawayEntry.findMany({ where: { giveawayId } });
-    if (entries.length === 0) {
-      return { ok: false, winners: [], error: 'No entries exist for this giveaway.' };
-    }
+      const entries = await tx.giveawayEntry.findMany({ where: { giveawayId } });
+      if (entries.length === 0) return { error: 'No entries exist for this giveaway.' };
 
-    const previousWinners = new Set(existing.winnerIds ? safeParseWinnerIds(existing.winnerIds) : []);
-    const targetCount = Math.max(1, Math.min(25, count ?? existing.winnerCount));
+      const previousWinners = new Set([
+        ...safeParseWinnerIds(existing.winnerHistoryIds),
+        ...safeParseWinnerIds(existing.winnerIds),
+      ]);
+      const targetCount = Math.max(1, Math.min(25, count ?? existing.winnerCount));
+      const winners = selectWeightedWinners(entries, targetCount, previousWinners);
+      if (winners.length === 0) return { error: 'No eligible entrants remain who have not already won this giveaway.' };
 
-    let newWinners = selectWeightedWinners(entries, targetCount, previousWinners);
-    if (newWinners.length === 0) {
-      // Fallback to all entries if everyone already won previously
-      newWinners = selectWeightedWinners(entries, targetCount);
-    }
-
-    const updated = await prisma.giveaway.update({
-      where: { id: giveawayId },
-      data: { winnerIds: JSON.stringify(newWinners) },
+      const giveaway = await tx.giveaway.update({
+        where: { id: giveawayId },
+        data: {
+          winnerIds: JSON.stringify(winners),
+          winnerHistoryIds: JSON.stringify([...previousWinners, ...winners]),
+        },
+      });
+      return { giveaway, winners };
     });
 
-    const hydrated = await this.hydrateStats(updated);
+    if (!result.giveaway) return { ok: false, winners: [], error: result.error };
+    const { giveaway, winners } = result;
+    const hydrated = await this.hydrateStats(giveaway);
     await this.syncMessage(hydrated);
-    await this.announceWinners(hydrated, newWinners, true);
+    await this.announceWinners(hydrated, winners, true);
 
-    return { ok: true, winners: newWinners, giveaway: hydrated };
+    return { ok: true, winners, giveaway: hydrated };
   }
 
   public async cancelGiveaway(giveawayId: string): Promise<GiveawayWithStats | null> {
-    const existing = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
-    if (!existing) return null;
-
-    const updated = await prisma.giveaway.update({
-      where: { id: giveawayId },
+    const updated = await prisma.giveaway.updateMany({
+      where: { id: giveawayId, status: 'ACTIVE' },
       data: {
         status: 'CANCELLED',
         endedAt: new Date(),
       },
     });
 
-    const hydrated = await this.hydrateStats(updated);
-    await this.syncMessage(hydrated);
+    if (!updated.count) return null;
+    const hydrated = await this.getGiveawayWithStats(giveawayId);
+    if (hydrated) await this.syncMessage(hydrated);
     return hydrated;
   }
 
@@ -1012,15 +1017,17 @@ export class GiveawayService {
       },
     });
 
+    let endedCount = 0;
     for (const g of due) {
       try {
-        await this.endGiveaway(g.id);
+        const result = await this.endGiveaway(g.id, true);
+        if (result.ok) endedCount++;
       } catch (err: any) {
         log.error({ giveawayId: g.id, err: err?.message }, 'Failed to auto-end expired giveaway');
       }
     }
 
-    return due.length;
+    return endedCount;
   }
 
   public async syncMessage(giveaway: GiveawayWithStats): Promise<void> {
@@ -1033,9 +1040,11 @@ export class GiveawayService {
       const msg = await (channel as any).messages.fetch(giveaway.messageId);
       if (!msg) return;
 
+      const current = await this.getGiveawayWithStats(giveaway.id);
+      if (!current) return;
       await msg.edit({
-        embeds: [buildGiveawayEmbed(giveaway)],
-        components: buildGiveawayComponents(giveaway),
+        embeds: [buildGiveawayEmbed(current)],
+        components: buildGiveawayComponents(current),
       });
     } catch (err: any) {
       log.debug({ giveawayId: giveaway.id, err: err?.message }, 'Could not sync giveaway message');
@@ -1061,7 +1070,7 @@ export class GiveawayService {
           .setColor(COLORS.CHAT)
           .setTitle('🎊 Giveaway Ended')
           .setDescription(
-            `No valid entries were submitted for **${giveaway.prize}**.` +
+            `No valid entries were submitted for **${truncateField(giveaway.prize, 200)}**.` +
               (msgLink ? `\n[Jump to Giveaway](${msgLink})` : '')
           )
           .setTimestamp();
@@ -1076,7 +1085,7 @@ export class GiveawayService {
         .setTitle(isReroll ? '🎲 Giveaway Rerolled!' : '🏆 Giveaway Winners!')
         .setDescription(
           `${prefix}\n` +
-            `**Prize**: ${giveaway.prize}\n` +
+            `**Prize**: ${truncateField(giveaway.prize, 200)}\n` +
             `**${winners.length === 1 ? 'Winner' : 'Winners'}**: ${mentions}\n` +
             `**Hosted By**: <@${giveaway.hostId}>` +
             (msgLink ? `\n\n[Jump to Giveaway](${msgLink})` : '')

@@ -415,8 +415,9 @@ model Giveaway {
   pingRoleId        String?
   minAccountAgeDays Int?
 
-  // Winner Discord IDs as JSON array
+  // Latest draw and cumulative winner Discord IDs as JSON arrays
   winnerIds         String?
+  winnerHistoryIds  String?
   forcedWinnerIds   String?
 
   entries           GiveawayEntry[]

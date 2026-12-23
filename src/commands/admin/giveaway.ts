@@ -11,7 +11,6 @@ import {
   type AutocompleteInteraction,
   type ButtonInteraction,
   type ModalSubmitInteraction,
-  type GuildMember,
   type TextBasedChannel,
 } from 'discord.js';
 import { PermissionLevel } from '../../permissions/levels.js';
@@ -34,7 +33,13 @@ import {
   formatWinChance,
 } from '../../services/giveaway.js';
 import { prisma } from '../../db/prisma.js';
-import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
+import { EMBED_LIMITS } from '../../config/constants.js';
+import { infoEmbed, successEmbed, errorEmbed, truncateField } from '../../utils/embeds.js';
+
+const PRIZE_MAX_LENGTH = 200;
+const TITLE_MAX_LENGTH = 100;
+const DESCRIPTION_MAX_LENGTH = 1500;
+const FOOTER_MAX_LENGTH = 150;
 
 export const giveawayCommand: CommandModule = {
   data: new SlashCommandBuilder()
@@ -45,7 +50,7 @@ export const giveawayCommand: CommandModule = {
         .setName('create')
         .setDescription('Start a new giveaway with customizable embed & entry rules')
         .addStringOption((opt) =>
-          opt.setName('prize').setDescription('What is being given away (e.g. 5,000 Gold or VIP Rank)').setRequired(true)
+          opt.setName('prize').setDescription('What is being given away (e.g. 5,000 Gold or VIP Rank)').setRequired(true).setMaxLength(PRIZE_MAX_LENGTH)
         )
         .addStringOption((opt) =>
           opt.setName('duration').setDescription('Duration (e.g. 30m, 2h, 1d, 1d 12h)').setRequired(true)
@@ -60,10 +65,10 @@ export const giveawayCommand: CommandModule = {
             .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
         )
         .addStringOption((opt) =>
-          opt.setName('description').setDescription('Custom embed description / details')
+          opt.setName('description').setDescription('Custom embed description / details').setMaxLength(DESCRIPTION_MAX_LENGTH)
         )
         .addStringOption((opt) =>
-          opt.setName('title').setDescription('Custom embed title (default: 🎉 GIVEAWAY)')
+          opt.setName('title').setDescription('Custom embed title (default: 🎉 GIVEAWAY)').setMaxLength(TITLE_MAX_LENGTH)
         )
         .addStringOption((opt) =>
           opt.setName('color').setDescription('Embed color: hex (#FF5733) or preset (gold, purple, green, red, cyan)')
@@ -75,7 +80,7 @@ export const giveawayCommand: CommandModule = {
           opt.setName('thumbnail').setDescription('Thumbnail image URL (https://...)')
         )
         .addStringOption((opt) =>
-          opt.setName('footer').setDescription('Custom embed footer text')
+          opt.setName('footer').setDescription('Custom embed footer text').setMaxLength(FOOTER_MAX_LENGTH)
         )
         .addStringOption((opt) =>
           opt.setName('button_label').setDescription('Custom enter button label (default: Enter Giveaway)')
@@ -119,13 +124,13 @@ export const giveawayCommand: CommandModule = {
           opt.setName('giveaway_id').setDescription('The giveaway ID (shown in footer)').setRequired(true).setAutocomplete(true)
         )
         .addStringOption((opt) =>
-          opt.setName('prize').setDescription('New prize text')
+          opt.setName('prize').setDescription('New prize text').setMaxLength(PRIZE_MAX_LENGTH)
         )
         .addStringOption((opt) =>
-          opt.setName('description').setDescription('New embed description (use "none" to clear)')
+          opt.setName('description').setDescription('New embed description (use "none" to clear)').setMaxLength(DESCRIPTION_MAX_LENGTH)
         )
         .addStringOption((opt) =>
-          opt.setName('title').setDescription('New embed title (use "none" to reset)')
+          opt.setName('title').setDescription('New embed title (use "none" to reset)').setMaxLength(TITLE_MAX_LENGTH)
         )
         .addStringOption((opt) =>
           opt.setName('color').setDescription('New color: hex (#FF5733) or preset (gold, purple, green, red, cyan)')
@@ -137,7 +142,7 @@ export const giveawayCommand: CommandModule = {
           opt.setName('thumbnail').setDescription('New thumbnail URL (use "none" to clear)')
         )
         .addStringOption((opt) =>
-          opt.setName('footer').setDescription('New footer text (use "none" to reset)')
+          opt.setName('footer').setDescription('New footer text (use "none" to reset)').setMaxLength(FOOTER_MAX_LENGTH)
         )
         .addStringOption((opt) =>
           opt.setName('button_label').setDescription('New button label')
@@ -311,24 +316,24 @@ export const giveawayCommand: CommandModule = {
         .setLabel('Embed Title')
         .setStyle(TextInputStyle.Short)
         .setRequired(false)
-        .setMaxLength(100)
-        .setValue(giveaway.title || '');
+        .setMaxLength(Math.max(TITLE_MAX_LENGTH, Math.min(giveaway.title?.length ?? 0, 4000)))
+        .setValue(giveaway.title?.slice(0, 4000) || '');
 
       const prizeInput = new TextInputBuilder()
         .setCustomId('prize')
         .setLabel('Prize')
         .setStyle(TextInputStyle.Short)
         .setRequired(true)
-        .setMaxLength(200)
-        .setValue(giveaway.prize);
+        .setMaxLength(Math.max(PRIZE_MAX_LENGTH, Math.min(giveaway.prize.length, 4000)))
+        .setValue(giveaway.prize.slice(0, 4000));
 
       const descInput = new TextInputBuilder()
         .setCustomId('description')
         .setLabel('Description')
         .setStyle(TextInputStyle.Paragraph)
         .setRequired(false)
-        .setMaxLength(1500)
-        .setValue(giveaway.description || '');
+        .setMaxLength(Math.max(DESCRIPTION_MAX_LENGTH, Math.min(giveaway.description?.length ?? 0, 4000)))
+        .setValue(giveaway.description?.slice(0, 4000) || '');
 
       const colorInput = new TextInputBuilder()
         .setCustomId('color')
@@ -343,8 +348,8 @@ export const giveawayCommand: CommandModule = {
         .setLabel('Footer Text')
         .setStyle(TextInputStyle.Short)
         .setRequired(false)
-        .setMaxLength(150)
-        .setValue(giveaway.footerText || '');
+        .setMaxLength(Math.max(FOOTER_MAX_LENGTH, Math.min(giveaway.footerText?.length ?? 0, 4000)))
+        .setValue(giveaway.footerText?.slice(0, 4000) || '');
 
       modal.addComponents(
         new ActionRowBuilder<TextInputBuilder>().addComponents(titleInput),
@@ -362,6 +367,10 @@ export const giveawayCommand: CommandModule = {
 
     if (sub === 'create') {
       const prize = interaction.options.getString('prize', true).trim();
+      if (!prize) {
+        await interaction.editReply({ embeds: [errorEmbed('Invalid Prize', 'Enter a prize name.')] });
+        return;
+      }
       const durationRaw = interaction.options.getString('duration', true);
       const durationMs = parseGiveawayDuration(durationRaw);
 
@@ -547,9 +556,14 @@ export const giveawayCommand: CommandModule = {
       const rawDesc = interaction.options.getString('description');
       const rawTitle = interaction.options.getString('title');
       const rawFooter = interaction.options.getString('footer');
+      const prize = interaction.options.getString('prize')?.trim();
+      if (prize === '') {
+        await interaction.editReply({ embeds: [errorEmbed('Invalid Prize', 'Enter a prize name.')] });
+        return;
+      }
 
-      await giveawayService.editGiveaway(giveawayId, {
-        prize: interaction.options.getString('prize') ?? undefined,
+      const updated = await giveawayService.editGiveaway(giveawayId, {
+        prize,
         description: rawDesc !== null ? (rawDesc.toLowerCase() === 'none' ? null : rawDesc) : undefined,
         title: rawTitle !== null ? (rawTitle.toLowerCase() === 'none' ? null : rawTitle) : undefined,
         footerText: rawFooter !== null ? (rawFooter.toLowerCase() === 'none' ? null : rawFooter) : undefined,
@@ -560,7 +574,13 @@ export const giveawayCommand: CommandModule = {
         buttonEmoji: interaction.options.getString('button_emoji') ?? undefined,
         winnerCount: interaction.options.getInteger('winners') ?? undefined,
         addDurationMs,
-      });
+      }, true);
+      if (!updated) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Edit Failed', 'You can only edit an active giveaway.')],
+        });
+        return;
+      }
 
       await interaction.editReply({
         embeds: [
@@ -577,7 +597,13 @@ export const giveawayCommand: CommandModule = {
         return;
       }
 
-      const { winners } = await giveawayService.endGiveaway(giveawayId);
+      const { ok, winners, error } = await giveawayService.endGiveaway(giveawayId);
+      if (!ok) {
+        await interaction.editReply({
+          embeds: [errorEmbed('End Failed', error || 'Could not end giveaway.')],
+        });
+        return;
+      }
       await interaction.editReply({
         embeds: [
           successEmbed(
@@ -626,7 +652,13 @@ export const giveawayCommand: CommandModule = {
         return;
       }
 
-      await giveawayService.cancelGiveaway(giveawayId);
+      const cancelled = await giveawayService.cancelGiveaway(giveawayId);
+      if (!cancelled) {
+        await interaction.editReply({
+          embeds: [errorEmbed('Cancel Failed', 'You can only cancel an active giveaway.')],
+        });
+        return;
+      }
       await interaction.editReply({
         embeds: [successEmbed('Giveaway Cancelled', `Giveaway \`${giveawayId}\` has been cancelled.`)],
       });
@@ -650,7 +682,7 @@ export const giveawayCommand: CommandModule = {
         const badge = g.status === 'ACTIVE' ? '🟢 Active' : g.status === 'ENDED' ? '🏁 Ended' : '🚫 Cancelled';
         const ts = Math.floor((g.endedAt ?? g.endsAt).getTime() / 1000);
         embed.addFields({
-          name: `${g.prize} (${badge})`,
+          name: truncateField(`${g.prize} (${badge})`, EMBED_LIMITS.FIELD_NAME),
           value: `**ID**: \`${g.id}\` • **Entries**: ${g._count.entries} • **Channel**: <#${g.channelId}> • <t:${ts}:R>`,
           inline: false,
         });
@@ -800,10 +832,14 @@ export const giveawayEnterButton: ButtonHandler = {
     const giveawayId = interaction.customId.slice('giveaway_enter:'.length);
     await interaction.deferReply({ ephemeral: true });
 
+    const memberRoles = interaction.member?.roles;
+    const memberRoleIds = Array.isArray(memberRoles)
+      ? new Set([interaction.guildId!, ...memberRoles])
+      : memberRoles ? new Set(memberRoles.cache.keys()) : null;
     const res = await giveawayService.toggleEntry(
       giveawayId,
       interaction.user.id,
-      interaction.member as GuildMember | null,
+      memberRoleIds,
       interaction.user.createdAt
     );
 
@@ -852,7 +888,7 @@ async function buildParticipantsPayload(giveawayId: string, userId: string, requ
     }),
     prisma.giveawayEntry.findMany({
       where: { giveawayId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
@@ -873,7 +909,8 @@ async function buildParticipantsPayload(giveawayId: string, userId: string, requ
     `**Giveaway ID:** \`${g.id}\`\n` +
       `**Total Entrants:** ${g.entriesCount}\n` +
       `**Your Status:** ${myEntry ? '✅ Entered' : '❌ Not entered'}\n` +
-      `**Win Chance:** **${chanceStr}**\n\n` +
+      (g.status === 'ACTIVE' && g.endsAt.getTime() > Date.now() ? `**Estimated Win Chance:** **${chanceStr}**\n` : '') +
+      '\n' +
       `**Entrants (Page ${page}/${totalPages}):**\n${listText}`
   );
   embed.setFooter({ text: `Page ${page} of ${totalPages} • ID: ${g.id}` });
@@ -941,16 +978,17 @@ export const giveawayParticipantsPageButton: ButtonHandler = {
       return;
     }
 
+    await interaction.deferUpdate();
     const payload = await buildParticipantsPayload(giveawayId, interaction.user.id, page);
     if (!payload) {
-      await interaction.update({
+      await interaction.editReply({
         embeds: [errorEmbed('Not Found', 'This giveaway no longer exists.')],
         components: [],
       });
       return;
     }
 
-    await interaction.update(payload);
+    await interaction.editReply(payload);
   },
 };
 
@@ -995,11 +1033,23 @@ export const giveawayCustomizeModal: ModalHandler = {
     const giveawayId = interaction.customId.slice('giveaway_customize_modal:'.length);
     await interaction.deferReply({ ephemeral: true });
 
+    const existing = await giveawayService.getGiveawayWithStats(giveawayId);
+    if (!existing || existing.guildId !== interaction.guildId) {
+      await interaction.editReply({
+        embeds: [errorEmbed('Not Found', `Giveaway \`${giveawayId}\` could not be found in this server.`)],
+      });
+      return;
+    }
+
     const titleRaw = interaction.fields.getTextInputValue('title').trim();
     const prize = interaction.fields.getTextInputValue('prize').trim();
     const descRaw = interaction.fields.getTextInputValue('description').trim();
     const colorRaw = interaction.fields.getTextInputValue('color').trim();
     const footerRaw = interaction.fields.getTextInputValue('footer').trim();
+    if (!prize) {
+      await interaction.editReply({ embeds: [errorEmbed('Invalid Prize', 'Enter a prize name.')] });
+      return;
+    }
 
     let embedColor: number | null = null;
     if (colorRaw) {
