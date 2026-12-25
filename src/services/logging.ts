@@ -1,7 +1,8 @@
 import { prisma } from '../db/prisma.js';
 import { client } from '../bot.js';
-import { infoEmbed } from '../utils/embeds.js';
-import { COLORS } from '../config/constants.js';
+import { infoEmbed, truncateField } from '../utils/embeds.js';
+import { redactLogText, serializeLogDetails } from '../utils/commandLogs.js';
+import { COLORS, EMBED_LIMITS } from '../config/constants.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('discord-logger');
@@ -44,6 +45,32 @@ export function shouldDeliverLog(configuredLevel: string | null | undefined, eve
   return eventWeight >= minWeight;
 }
 
+export type LogDeliveryResult = 'sent' | 'unconfigured' | 'disabled' | 'filtered' | 'unavailable' | 'failed';
+
+function buildLogEmbed(
+  category: LogCategoryType,
+  level: LogLevelType,
+  title: string,
+  details: Record<string, unknown>
+) {
+  const embed = infoEmbed(redactLogText(title).trim() || 'Bot event')
+    .setAuthor({ name: `${category.replaceAll('_', ' ')} • ${level}` })
+    .setColor(LEVEL_COLOR[level]);
+  const safeDetails = JSON.parse(serializeLogDetails(details));
+  const fields = Object.entries(safeDetails).filter(([, value]) => value != null && value !== '');
+  let remaining = EMBED_LIMITS.TOTAL_CHARACTERS - embed.length;
+  for (const [key, value] of fields) {
+    if (embed.data.fields?.length === EMBED_LIMITS.FIELDS_COUNT || remaining < 8) break;
+    const label = key.replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' ').trim() || 'Details';
+    const name = truncateField(redactLogText(label), Math.min(EMBED_LIMITS.FIELD_NAME, remaining - 4));
+    const text = typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+    const content = truncateField(text.trim() || '—', Math.min(EMBED_LIMITS.FIELD_VALUE, remaining - name.length));
+    embed.addFields({ name, value: content, inline: content.length <= 80 && !content.includes('\n') });
+    remaining -= name.length + content.length;
+  }
+  return embed;
+}
+
 export class DiscordLoggingService {
   /**
    * Log an event to the configured Discord channel for a specific guild & category
@@ -52,30 +79,27 @@ export class DiscordLoggingService {
     guildId: string,
     category: LogCategoryType,
     title: string,
-    details: Record<string, any> = {},
+    details: Record<string, unknown> = {},
     level: LogLevelType = 'INFO'
-  ): Promise<void> {
+  ): Promise<LogDeliveryResult> {
     try {
       const config = await prisma.logConfiguration.findUnique({
         where: {
           guildId_category: {
             guildId,
-            category: category as any,
+            category,
           },
         },
       });
 
-      if (!config || !config.enabled || !config.channelId) {
-        return;
-      }
+      if (!config?.channelId) return 'unconfigured';
+      if (!config.enabled) return 'disabled';
+      if (!shouldDeliverLog(config.level, level)) return 'filtered';
 
-      if (!shouldDeliverLog(config.level, level)) {
-        return;
-      }
-
-      await this.dispatchToChannel(config.channelId, category, title, details, level);
+      return await this.dispatchToChannel(guildId, config.channelId, category, title, details, level);
     } catch (err: any) {
       log.warn({ category, guildId, err: err?.message }, 'Failed to deliver Discord log record');
+      return 'failed';
     }
   }
 
@@ -86,13 +110,13 @@ export class DiscordLoggingService {
   public async logGlobalEvent(
     category: LogCategoryType,
     title: string,
-    details: Record<string, any> = {},
+    details: Record<string, unknown> = {},
     level: LogLevelType = 'INFO'
   ): Promise<void> {
     try {
       const configs = await prisma.logConfiguration.findMany({
         where: {
-          category: category as any,
+          category,
           enabled: true,
           channelId: { not: null },
         },
@@ -102,7 +126,7 @@ export class DiscordLoggingService {
         if (!config.channelId) continue;
         if (!shouldDeliverLog(config.level, level)) continue;
 
-        await this.dispatchToChannel(config.channelId, category, title, details, level);
+        await this.dispatchToChannel(config.guildId, config.channelId, category, title, details, level);
       }
     } catch (err: any) {
       log.warn({ category, err: err?.message }, 'Failed to deliver global Discord log record');
@@ -110,36 +134,27 @@ export class DiscordLoggingService {
   }
 
   private async dispatchToChannel(
+    guildId: string,
     channelId: string,
     category: LogCategoryType,
     title: string,
-    details: Record<string, any>,
+    details: Record<string, unknown>,
     level: LogLevelType
-  ): Promise<void> {
+  ): Promise<LogDeliveryResult> {
     try {
       const channel = await client.channels.fetch(channelId);
-      if (!channel || !channel.isTextBased() || !('send' in channel)) return;
-
-      const embed = infoEmbed(`[${level}] [${category}] ${title}`);
-      embed.setColor(LEVEL_COLOR[level] ?? COLORS.INFO);
-
-      for (const [key, val] of Object.entries(details)) {
-        if (val !== undefined && val !== null) {
-          const stringVal = typeof val === 'object' ? JSON.stringify(val, null, 2) : String(val);
-          embed.addFields({
-            name: key,
-            value: stringVal.length > 1024 ? stringVal.substring(0, 1020) + '...' : stringVal,
-            inline: false,
-          });
-        }
+      if (!channel?.isSendable() || !('guildId' in channel) || channel.guildId !== guildId) {
+        return 'unavailable';
       }
 
-      await (channel as any).send({
-        embeds: [embed],
+      await channel.send({
+        embeds: [buildLogEmbed(category, level, title, details)],
         allowedMentions: { parse: [] },
       });
+      return 'sent';
     } catch (err: any) {
-      log.debug({ channelId, category, err: err?.message }, 'Could not send log embed to channel');
+      log.warn({ guildId, channelId, category, code: err?.code }, 'Could not send Discord log embed');
+      return 'failed';
     }
   }
 }

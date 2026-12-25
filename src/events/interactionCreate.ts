@@ -12,7 +12,8 @@ import { PermissionLevel } from '../permissions/levels.js';
 import { createLogger } from '../utils/logger.js';
 import { errorEmbed, unauthorizedEmbed, publicCommandsDisabledEmbed } from '../utils/embeds.js';
 import { prisma } from '../db/prisma.js';
-import { discordLogger } from '../services/logging.js';
+import { discordLogger, type LogCategoryType } from '../services/logging.js';
+import { commandTargets, PRIVATE_COMMANDS, serializeLogDetails } from '../utils/commandLogs.js';
 
 const log = createLogger('interactionCreate');
 
@@ -44,7 +45,43 @@ async function handleAutocomplete(interaction: AutocompleteInteraction): Promise
   }
 }
 
+function logCommand(
+  interaction: ChatInputCommandInteraction,
+  permission: PermissionLevel,
+  startedAt: number,
+  outcome: 'Handled' | 'Denied' | 'Failed',
+  reason?: string
+): void {
+  if (!interaction.guildId || PRIVATE_COMMANDS.includes(interaction.commandName)) return;
+  const category: LogCategoryType = permission === PermissionLevel.OWNER
+    ? 'OWNER'
+    : permission === PermissionLevel.PUBLIC ? 'COMMAND' : 'ADMIN';
+  const path = [
+    interaction.commandName,
+    interaction.options.getSubcommandGroup?.(false),
+    interaction.options.getSubcommand(false),
+  ].filter(Boolean).join(' ');
+  const targets = commandTargets(interaction.options.data ?? []);
+  const details = {
+    User: `<@${interaction.user.id}> (${interaction.user.tag})`,
+    Channel: interaction.channelId ? `<#${interaction.channelId}>` : undefined,
+    Duration: `${Date.now() - startedAt} ms`,
+    Targets: targets.join(', ') || undefined,
+    Reason: reason,
+    Interaction: outcome === 'Failed' ? interaction.id : undefined,
+  };
+  const level = outcome === 'Failed' ? 'ERROR' : outcome === 'Denied' ? 'WARN' : 'INFO';
+  void discordLogger.logEvent(
+    interaction.guildId,
+    outcome === 'Failed' ? 'SYSTEM' : category,
+    `${outcome} /${path}`,
+    details,
+    level
+  );
+}
+
 async function handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+  const startedAt = Date.now();
   const command = commands.get(interaction.commandName);
   if (!command) {
     log.warn({ commandName: interaction.commandName }, 'Unknown command invoked');
@@ -58,6 +95,9 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
   // Permission check
   const permCheck = await checkPermission(interaction, command.permission);
   if (!permCheck.allowed) {
+    if (command.permission !== PermissionLevel.PUBLIC) {
+      logCommand(interaction, command.permission, startedAt, 'Denied', permCheck.reason);
+    }
     if (command.permission === PermissionLevel.PUBLIC) {
       await interaction.reply({
         embeds: [publicCommandsDisabledEmbed(permCheck.reason)],
@@ -80,8 +120,10 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
           guildId: interaction.guildId,
           userId: interaction.user.id,
           action: `CMD:${interaction.commandName}`,
-          details: JSON.stringify({
+          details: serializeLogDetails({
             options: interaction.options.data,
+            channelId: interaction.channelId,
+            interactionId: interaction.id,
             subcommand: interaction.options.getSubcommand(false),
           }),
         },
@@ -91,49 +133,13 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     }
   }
 
-  // Live Discord channel logging for COMMAND / ADMIN / OWNER categories
-  if (interaction.guildId) {
-    const sub = interaction.options.getSubcommand(false);
-    const logCat =
-      command.permission === PermissionLevel.OWNER
-        ? 'OWNER'
-        : command.permission === PermissionLevel.PUBLIC
-        ? 'COMMAND'
-        : 'ADMIN';
-
-    discordLogger
-      .logEvent(
-        interaction.guildId,
-        logCat,
-        `Executed /${interaction.commandName}${sub ? ` ${sub}` : ''}`,
-        {
-          User: `<@${interaction.user.id}> (${interaction.user.tag})`,
-          Channel: interaction.channelId ? `<#${interaction.channelId}>` : 'DM',
-        },
-        'INFO'
-      )
-      .catch(() => {});
-  }
-
   try {
     await command.execute(interaction);
   } catch (err: any) {
-    log.error({ command: interaction.commandName, err: err?.message, stack: err?.stack }, 'Command execution error');
-
-    if (interaction.guildId) {
-      discordLogger
-        .logEvent(
-          interaction.guildId,
-          'SYSTEM',
-          `Command Failed: /${interaction.commandName}`,
-          {
-            User: `<@${interaction.user.id}> (${interaction.user.tag})`,
-            Error: err?.message || 'Unknown error',
-          },
-          'ERROR'
-        )
-        .catch(() => {});
-    }
+    log.error({ command: interaction.commandName, interactionId: interaction.id, err: err?.message, stack: err?.stack }, 'Command execution error');
+    // The interaction ID correlates failures with the internal stack trace.
+    const code = typeof err?.code === 'number' ? ` (code ${err.code})` : '';
+    logCommand(interaction, command.permission, startedAt, 'Failed', `${err?.name || 'Error'}${code}`);
 
     const replyPayload = {
       embeds: [
@@ -150,7 +156,10 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     } else {
       await interaction.reply(replyPayload).catch(() => {});
     }
+    return;
   }
+
+  logCommand(interaction, command.permission, startedAt, 'Handled');
 }
 
 async function handleButton(interaction: ButtonInteraction): Promise<void> {

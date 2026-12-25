@@ -9,7 +9,8 @@ import { PermissionLevel } from '../../permissions/levels.js';
 import type { CommandModule } from '../../types/index.js';
 import { prisma } from '../../db/prisma.js';
 import { infoEmbed, successEmbed, errorEmbed } from '../../utils/embeds.js';
-import { discordLogger, type LogCategoryType } from '../../services/logging.js';
+import { exportAuditDetails, PRIVATE_COMMANDS } from '../../utils/commandLogs.js';
+import { discordLogger, type LogCategoryType, type LogDeliveryResult } from '../../services/logging.js';
 
 const ALL_CATEGORIES: LogCategoryType[] = [
   'COMMAND',
@@ -26,6 +27,14 @@ const ALL_CATEGORIES: LogCategoryType[] = [
   'API',
   'UPDATE_PUBLICATION',
 ];
+
+const TEST_FAILURES: Record<Exclude<LogDeliveryResult, 'sent'>, string> = {
+  unconfigured: 'Set a destination with `/ownerlogs channel` first.',
+  disabled: 'Logging is paused. Use `/ownerlogs toggle` to enable this category.',
+  filtered: 'The minimum severity excludes INFO. Choose INFO or DEBUG with `/ownerlogs level` to see this test.',
+  unavailable: 'The destination is unavailable. Choose a text channel in this server with `/ownerlogs channel`.',
+  failed: 'Check the bot’s View Channel, Send Messages and Embed Links permissions, then retry. See the bot console for details.',
+};
 
 export const logsOwnerCommand: CommandModule = {
   data: new SlashCommandBuilder()
@@ -167,53 +176,47 @@ export const logsOwnerCommand: CommandModule = {
         where: { guildId },
       });
 
-      const embed = infoEmbed('Discord Logging Configuration', 'Status of all 13 log categories:');
-      const lines = ALL_CATEGORIES.map((cat) => {
-        const found = configs.find((c) => c.category === cat);
-        const channelStr = found?.channelId ? `<#${found.channelId}>` : '`Not Set`';
-        const levelStr = found?.level ? `[${found.level}]` : '[INFO]';
-        const status = found?.enabled ? '🟢' : '⚪';
-        return `${status} **${cat}** ${levelStr}: ${channelStr}`;
+      const active = configs.filter((c) => c.enabled && c.channelId);
+      const destinations = new Set(active.map((c) => c.channelId));
+      const lines = ALL_CATEGORIES.map((category) => {
+        const config = configs.find((c) => c.category === category);
+        const level = config?.level ?? 'INFO';
+        const destination = config?.channelId ? `<#${config.channelId}>` : 'No channel';
+        const status = !config?.channelId ? 'Unconfigured' : config.enabled ? 'Enabled' : 'Paused';
+        return `**${category}** · ${status} · \`${level}\` · ${destination}`;
       });
-
-      embed.addFields({ name: 'Categories', value: lines.join('\n') });
+      const embed = infoEmbed(
+        'Discord Logging',
+        `**${active.length} of ${ALL_CATEGORIES.length}** categories enabled across **${destinations.size}** channels.\n\n` +
+          lines.join('\n')
+      );
+      embed.setFooter({ text: 'Use /ownerlogs test to check delivery. Levels run from DEBUG to INFO, WARN and ERROR.' });
       await interaction.editReply({ embeds: [embed] });
     } else if (sub === 'level') {
       const severity = interaction.options.getString('severity', true);
       const category = interaction.options.getString('category');
-
-      if (category) {
-        await prisma.logConfiguration.upsert({
-          where: {
-            guildId_category: { guildId, category: category as any },
-          },
+      const categories = category ? [category] : ALL_CATEGORIES;
+      await prisma.$transaction([
+        prisma.guildConfig.upsert({ where: { guildId }, update: {}, create: { guildId } }),
+        ...categories.map((category) => prisma.logConfiguration.upsert({
+          where: { guildId_category: { guildId, category } },
           update: { level: severity },
-          create: { guildId, category: category as any, level: severity },
-        });
+          create: { guildId, category, level: severity },
+        })),
+      ]);
 
-        await interaction.editReply({
-          embeds: [successEmbed('Log Level Set', `Log level for **${category}** set to **${severity}**.`)],
-        });
-      } else {
-        for (const cat of ALL_CATEGORIES) {
-          await prisma.logConfiguration.upsert({
-            where: {
-              guildId_category: { guildId, category: cat as any },
-            },
-            update: { level: severity },
-            create: { guildId, category: cat as any, level: severity },
-          });
-        }
-
-        await interaction.editReply({
-          embeds: [successEmbed('Global Log Level Set', `Minimum log level for **all 13 categories** set to **${severity}**.`)],
-        });
-      }
+      const scope = category ?? `all ${categories.length} categories`;
+      await interaction.editReply({
+        embeds: [successEmbed('Log Level Set', `Minimum severity for **${scope}** set to **${severity}**.`)],
+      });
     } else if (sub === 'export') {
       const limit = interaction.options.getInteger('limit') || 100;
 
       const logs = await prisma.adminAuditLog.findMany({
-        where: { guildId },
+        where: {
+          guildId,
+          action: { notIn: PRIVATE_COMMANDS.map((name) => `CMD:${name}`) },
+        },
         orderBy: { createdAt: 'desc' },
         take: limit,
       });
@@ -230,7 +233,7 @@ export const logsOwnerCommand: CommandModule = {
         timestamp: l.createdAt.toISOString(),
         userId: l.userId,
         action: l.action,
-        details: l.details ? JSON.parse(l.details) : null,
+        details: exportAuditDetails(l.details),
       }));
 
       const jsonBuffer = Buffer.from(JSON.stringify(formatted, null, 2), 'utf-8');
@@ -255,10 +258,10 @@ export const logsOwnerCommand: CommandModule = {
 
       await prisma.logConfiguration.upsert({
         where: {
-          guildId_category: { guildId, category: category as any },
+          guildId_category: { guildId, category },
         },
         update: { channelId: channel.id, enabled: true },
-        create: { guildId, category: category as any, channelId: channel.id, enabled: true },
+        create: { guildId, category, channelId: channel.id, enabled: true },
       });
 
       await interaction.editReply({
@@ -267,7 +270,7 @@ export const logsOwnerCommand: CommandModule = {
     } else if (sub === 'remove') {
       const category = interaction.options.getString('category', true) as LogCategoryType;
       await prisma.logConfiguration.deleteMany({
-        where: { guildId, category: category as any },
+        where: { guildId, category },
       });
       await interaction.editReply({
         embeds: [successEmbed('Logging Removed', `Logging for **${category}** has been cleared.`)],
@@ -276,25 +279,29 @@ export const logsOwnerCommand: CommandModule = {
       const category = interaction.options.getString('category', true) as LogCategoryType;
       const enabled = interaction.options.getBoolean('enabled', true);
 
-      await prisma.logConfiguration.updateMany({
-        where: { guildId, category: category as any },
+      const { count } = await prisma.logConfiguration.updateMany({
+        where: { guildId, category, channelId: { not: null } },
         data: { enabled },
       });
+      if (!count) {
+        await interaction.editReply({ embeds: [errorEmbed('No Log Channel', TEST_FAILURES.unconfigured)] });
+        return;
+      }
 
       await interaction.editReply({
         embeds: [successEmbed('Toggled', `Category **${category}** is now **${enabled ? 'ENABLED' : 'DISABLED'}**.`)],
       });
     } else if (sub === 'test') {
       const category = interaction.options.getString('category', true) as LogCategoryType;
-      await discordLogger.logEvent(guildId, category, 'Test Log Notification', {
-        ExecutedBy: interaction.user.tag,
-        Timestamp: new Date().toISOString(),
-        Status: 'Verification Check OK',
+      const result = await discordLogger.logEvent(guildId, category, 'Log delivery test', {
+        RequestedBy: `<@${interaction.user.id}>`,
+        Source: interaction.channelId ? `<#${interaction.channelId}>` : undefined,
       });
 
-      await interaction.editReply({
-        embeds: [successEmbed('Test Dispatched', `Test log record sent for **${category}**.`)],
-      });
+      const embed = result === 'sent'
+        ? successEmbed('Test Delivered', `Discord accepted the **${category}** test message.`)
+        : errorEmbed(`Test Not Delivered • ${category}`, TEST_FAILURES[result]);
+      await interaction.editReply({ embeds: [embed] });
     } else if (sub === 'autosetup') {
       if (!interaction.guild) {
         await interaction.editReply({
@@ -306,11 +313,16 @@ export const logsOwnerCommand: CommandModule = {
       const mode = interaction.options.getString('mode') || 'create_category';
       const level = interaction.options.getString('level') || 'INFO';
 
-      await prisma.guildConfig.upsert({
-        where: { guildId },
-        update: {},
-        create: { guildId },
-      });
+      const saveRoutes = async (routes: { category: LogCategoryType; channelId: string }[]) => {
+        await prisma.$transaction([
+          prisma.guildConfig.upsert({ where: { guildId }, update: {}, create: { guildId } }),
+          ...routes.map(({ category, channelId }) => prisma.logConfiguration.upsert({
+            where: { guildId_category: { guildId, category } },
+            update: { channelId, level, enabled: true },
+            create: { guildId, category, channelId, level, enabled: true },
+          })),
+        ]);
+      };
 
       if (mode === 'single_channel') {
         const targetChannel = interaction.options.getChannel('channel') || interaction.channel;
@@ -321,13 +333,7 @@ export const logsOwnerCommand: CommandModule = {
           return;
         }
 
-        for (const cat of ALL_CATEGORIES) {
-          await prisma.logConfiguration.upsert({
-            where: { guildId_category: { guildId, category: cat as any } },
-            update: { channelId: targetChannel.id, level, enabled: true },
-            create: { guildId, category: cat as any, channelId: targetChannel.id, level, enabled: true },
-          });
-        }
+        await saveRoutes(ALL_CATEGORIES.map((category) => ({ category, channelId: targetChannel.id })));
 
         await interaction.editReply({
           embeds: [
@@ -366,6 +372,13 @@ export const logsOwnerCommand: CommandModule = {
           botMember?.permissions.has(PermissionFlagsBits.Administrator) ||
           false;
 
+        if (!canSetOverwrites) {
+          await interaction.editReply({
+            embeds: [errorEmbed('Private Setup Unavailable', 'I need **Manage Roles** to set channel privacy. You can also select an existing private channel with `/ownerlogs autosetup mode:single_channel`.')],
+          });
+          return;
+        }
+
         const botId = interaction.client.user?.id;
         const permissionOverwrites: any[] = [
           {
@@ -393,9 +406,16 @@ export const logsOwnerCommand: CommandModule = {
           categoryChannel = await interaction.guild.channels.create({
             name: '📋 Bot Logs',
             type: ChannelType.GuildCategory,
-            ...(canSetOverwrites ? { permissionOverwrites } : {}),
+            permissionOverwrites,
             reason: 'Auto logs setup via /ownerlogs autosetup',
           });
+        }
+
+        if (categoryChannel.permissionsFor(interaction.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) {
+          await interaction.editReply({
+            embeds: [errorEmbed('Public Log Category', 'Hide the existing Bot Logs category from @everyone before running private setup.')],
+          });
+          return;
         }
 
         const groups: Array<{ name: string; categories: LogCategoryType[] }> = [
@@ -406,6 +426,7 @@ export const logsOwnerCommand: CommandModule = {
           { name: 'system-api-logs', categories: ['SYSTEM', 'API', 'UPDATE_PUBLICATION'] },
         ];
 
+        const routes: { category: LogCategoryType; channelId: string }[] = [];
         const summaryLines: string[] = [];
         for (const group of groups) {
           let ch = existingChannels?.find(
@@ -425,26 +446,26 @@ export const logsOwnerCommand: CommandModule = {
             });
           }
 
-          for (const cat of group.categories) {
-            await prisma.logConfiguration.upsert({
-              where: { guildId_category: { guildId, category: cat as any } },
-              update: { channelId: ch.id, level, enabled: true },
-              create: { guildId, category: cat as any, channelId: ch.id, level, enabled: true },
+          if (ch.permissionsFor(interaction.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) {
+            await interaction.editReply({
+              embeds: [errorEmbed('Public Log Channel', `Hide <#${ch.id}> from @everyone before running private setup.`)],
             });
+            return;
+          }
+
+          for (const category of group.categories) {
+            routes.push({ category, channelId: ch.id });
           }
 
           summaryLines.push(`• <#${ch.id}> — ${group.categories.map((c) => `\`${c}\``).join(', ')}`);
         }
 
-        const permNote = canSetOverwrites
-          ? ''
-          : '\n\n*Note: Bot lacked **Manage Roles** permission, so channel privacy overwrites were skipped. Adjust category permissions manually if needed.*';
-
+        await saveRoutes(routes);
         await interaction.editReply({
           embeds: [
             successEmbed(
               'Auto Logs Setup Complete',
-              `Configured **${categoryChannel.name}** with all **13** log categories at level \`${level}\`:\n\n${summaryLines.join('\n')}${permNote}`
+              `Configured **${categoryChannel.name}** with all **${routes.length}** log categories at level \`${level}\`:\n\n${summaryLines.join('\n')}`
             ),
           ],
         });
