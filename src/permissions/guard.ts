@@ -1,6 +1,8 @@
 import {
-  ChatInputCommandInteraction,
-  GuildMember,
+  type AutocompleteInteraction,
+  type BaseInteraction,
+  type GuildMember,
+  type RepliableInteraction,
   PermissionFlagsBits,
 } from 'discord.js';
 import { PermissionLevel } from './levels.js';
@@ -19,7 +21,7 @@ export interface PermissionCheckResult {
  * Check if the invoking user has the required permission level.
  */
 export async function checkPermission(
-  interaction: ChatInputCommandInteraction,
+  interaction: RepliableInteraction | AutocompleteInteraction,
   level: PermissionLevel,
 ): Promise<PermissionCheckResult> {
   const userId = interaction.user.id;
@@ -44,7 +46,7 @@ export async function checkPermission(
     case PermissionLevel.OWNER: {
       if (!isOwner(userId)) {
         log.warn(
-          { userId, command: interaction.commandName },
+          { userId, command: 'commandName' in interaction ? interaction.commandName : interaction.customId },
           'Unauthorized owner command attempt',
         );
         return {
@@ -55,28 +57,24 @@ export async function checkPermission(
       return { allowed: true };
     }
 
+    case PermissionLevel.GIVEAWAY_HOST:
     case PermissionLevel.ADMIN: {
-      if (isOwner(userId)) {
-        return { allowed: true };
-      }
-      const member = interaction.member as GuildMember | null;
-      if (!member || !isAdmin(member)) {
+      if (hasAdminAccess(interaction)) return { allowed: true };
+      if (level === PermissionLevel.GIVEAWAY_HOST && interaction.guildId) {
+        const grant = await prisma.giveawayHost.findUnique({
+          where: { guildId_userId: { guildId: interaction.guildId, userId } },
+        });
         return {
-          allowed: false,
-          reason:
-            'This command requires the Administrator permission in this server.',
+          allowed: !!grant,
+          reason: grant ? undefined : 'Ask a server administrator to grant you giveaway hosting access.',
         };
       }
-      return { allowed: true };
+      return { allowed: false, reason: 'This command requires the Administrator permission in this server.' };
     }
 
     case PermissionLevel.PUBLIC: {
-      // Owner and admins always have access
-      if (isOwner(userId)) {
-        return { allowed: true };
-      }
-      const memberForPublic = interaction.member as GuildMember | null;
-      if (memberForPublic && isAdmin(memberForPublic)) {
+      // Public components, including entry buttons, work independently of slash command settings.
+      if (!('commandName' in interaction) || hasAdminAccess(interaction)) {
         return { allowed: true };
       }
 
@@ -108,6 +106,12 @@ export async function checkPermission(
     default:
       return { allowed: false, reason: 'Unknown permission level.' };
   }
+}
+
+export function hasAdminAccess(interaction: BaseInteraction): boolean {
+  if (isOwner(interaction.user.id)) return true;
+  const permissions = interaction.memberPermissions ?? interaction.member?.permissions;
+  return !!permissions && typeof permissions !== 'string' && permissions.has(PermissionFlagsBits.Administrator);
 }
 
 /**

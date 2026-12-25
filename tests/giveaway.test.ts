@@ -201,10 +201,10 @@ describe('Giveaway Embed & Button Customization', () => {
     expect(typeof gwinnerCommand.autocomplete).toBe('function');
   });
 
-  it('defines /giveaway command with all subcommands and ADMIN permission', () => {
+  it('defines /giveaway command with all subcommands and host permission', () => {
     const json = giveawayCommand.data.toJSON();
     expect(json.name).toBe('giveaway');
-    expect(giveawayCommand.permission).toBe(PermissionLevel.ADMIN);
+    expect(giveawayCommand.permission).toBe(PermissionLevel.GIVEAWAY_HOST);
     const subNames = json.options?.map((o: any) => o.name) || [];
     expect(subNames).toEqual(
       expect.arrayContaining([

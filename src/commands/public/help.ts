@@ -2,7 +2,7 @@ import { SlashCommandBuilder, ChatInputCommandInteraction } from 'discord.js';
 import { PermissionLevel } from '../../permissions/levels.js';
 import type { CommandModule } from '../../types/index.js';
 import { infoEmbed } from '../../utils/embeds.js';
-import { isOwner, isAdmin } from '../../permissions/guard.js';
+import { checkPermission, hasAdminAccess, isOwner } from '../../permissions/guard.js';
 
 export const helpCommand: CommandModule = {
   data: new SlashCommandBuilder()
@@ -61,10 +61,9 @@ export const helpCommand: CommandModule = {
       },
     ]);
 
-    const member = interaction.member;
     const userId = interaction.user.id;
 
-    if (member && (isAdmin(member as any) || isOwner(userId))) {
+    if (hasAdminAccess(interaction)) {
       embed.addFields({
         name: '⚙️ Admin Commands',
         value:
@@ -75,7 +74,14 @@ export const helpCommand: CommandModule = {
           '`/tracking settings` — View guild player tracking limits\n' +
           '`/server stats` — View server & bot performance metrics\n' +
           '`/giveaway <create|edit|customize|end|reroll|cancel|list|info>` — Customizable giveaways\n' +
+          '`/giveaway-host <grant|revoke|list>` — Manage giveaway hosts in this server\n' +
           '`/vanity <setup|toggle|view|sync|check>` — Vanity status auto-role checker',
+        inline: false,
+      });
+    } else if (interaction.guildId && (await checkPermission(interaction, PermissionLevel.GIVEAWAY_HOST)).allowed) {
+      embed.addFields({
+        name: '🎉 Giveaway Hosting',
+        value: 'Start a giveaway with `/giveaway create`. Use `/giveaway list` to find and manage your own giveaways.',
         inline: false,
       });
     }

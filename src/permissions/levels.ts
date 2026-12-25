@@ -2,11 +2,13 @@
  * Permission levels for bot commands.
  *
  * - PUBLIC  — Available to all users when public commands are enabled.
+ * - GIVEAWAY_HOST — Grants access to the member's own giveaways in this guild.
  * - ADMIN   — Requires Discord Administrator permission in the guild.
  * - OWNER   — Restricted to the configured bot owner Discord ID.
  */
 export enum PermissionLevel {
   PUBLIC = 'PUBLIC',
+  GIVEAWAY_HOST = 'GIVEAWAY_HOST',
   ADMIN = 'ADMIN',
   OWNER = 'OWNER',
 }

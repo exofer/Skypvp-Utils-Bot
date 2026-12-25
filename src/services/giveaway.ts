@@ -516,8 +516,11 @@ export class GiveawayService {
     return { ...giveaway, entriesCount, totalTickets };
   }
 
-  public async getGiveawayWithStats(giveawayId: string): Promise<GiveawayWithStats | null> {
-    const giveaway = await prisma.giveaway.findUnique({ where: { id: giveawayId } });
+  public async getGiveawayWithStats(
+    giveawayId: string,
+    scope?: { guildId: string; hostId?: string }
+  ): Promise<GiveawayWithStats | null> {
+    const giveaway = await prisma.giveaway.findUnique({ where: { id: giveawayId, ...scope } });
     if (!giveaway) return null;
     return this.hydrateStats(giveaway);
   }
@@ -980,12 +983,14 @@ export class GiveawayService {
 
   public async autocompleteGiveaways(
     guildId: string,
-    query: string
+    query: string,
+    hostId?: string
   ): Promise<Array<{ name: string; value: string }>> {
     const trimmed = query.trim();
     const giveaways = await prisma.giveaway.findMany({
       where: {
         guildId,
+        hostId,
         ...(trimmed
           ? {
               OR: [

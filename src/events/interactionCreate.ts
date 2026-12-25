@@ -5,15 +5,13 @@ import {
   type ButtonInteraction,
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
-  type GuildMember,
 } from 'discord.js';
 import { commands, buttonHandlers, modalHandlers, selectMenuHandlers } from '../bot.js';
-import { checkPermission, isOwner, isAdmin } from '../permissions/guard.js';
+import { checkPermission } from '../permissions/guard.js';
 import { PermissionLevel } from '../permissions/levels.js';
 import { createLogger } from '../utils/logger.js';
 import { errorEmbed, unauthorizedEmbed, publicCommandsDisabledEmbed } from '../utils/embeds.js';
 import { prisma } from '../db/prisma.js';
-import { systemService } from '../services/system.js';
 import { discordLogger } from '../services/logging.js';
 
 const log = createLogger('interactionCreate');
@@ -74,8 +72,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     return;
   }
 
-  // Audit logging for Admin and Owner commands
-  if (command.permission === PermissionLevel.ADMIN || command.permission === PermissionLevel.OWNER) {
+  // Audit privileged commands, including delegated giveaway management.
+  if (command.permission !== PermissionLevel.PUBLIC) {
     try {
       await prisma.adminAuditLog.create({
         data: {
@@ -99,9 +97,9 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     const logCat =
       command.permission === PermissionLevel.OWNER
         ? 'OWNER'
-        : command.permission === PermissionLevel.ADMIN
-        ? 'ADMIN'
-        : 'COMMAND';
+        : command.permission === PermissionLevel.PUBLIC
+        ? 'COMMAND'
+        : 'ADMIN';
 
     discordLogger
       .logEvent(
@@ -155,35 +153,10 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
   }
 }
 
-function checkComponentAccess(userId: string, member: GuildMember | null, permission: PermissionLevel): { allowed: boolean; reason?: string } {
-  // 1. Blacklist check
-  if (!isOwner(userId) && systemService.isBlacklisted(userId)) {
-    return { allowed: false, reason: 'You have been blacklisted from using this bot.' };
-  }
-
-  // 2. Global maintenance mode check
-  if (!isOwner(userId) && systemService.isMaintenance()) {
-    return { allowed: false, reason: 'The bot is currently in maintenance mode. Please try again later.' };
-  }
-
-  // 3. Permission level check
-  if (permission === PermissionLevel.OWNER) {
-    if (!isOwner(userId)) {
-      return { allowed: false, reason: 'This interaction is restricted to the bot owner.' };
-    }
-  } else if (permission === PermissionLevel.ADMIN) {
-    if (!isOwner(userId) && (!member || !isAdmin(member))) {
-      return { allowed: false, reason: 'This interaction requires the Administrator permission in this server.' };
-    }
-  }
-
-  return { allowed: true };
-}
-
 async function handleButton(interaction: ButtonInteraction): Promise<void> {
   for (const handler of buttonHandlers) {
     if (interaction.customId.startsWith(handler.customId)) {
-      const access = checkComponentAccess(interaction.user.id, interaction.member as GuildMember | null, handler.permission);
+      const access = await checkPermission(interaction, handler.permission);
       if (!access.allowed) {
         await interaction.reply({
           embeds: [unauthorizedEmbed(access.reason || 'You do not have permission to interact with this button.')],
@@ -200,7 +173,7 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
 async function handleModal(interaction: ModalSubmitInteraction): Promise<void> {
   for (const handler of modalHandlers) {
     if (interaction.customId.startsWith(handler.customId)) {
-      const access = checkComponentAccess(interaction.user.id, interaction.member as GuildMember | null, handler.permission);
+      const access = await checkPermission(interaction, handler.permission);
       if (!access.allowed) {
         await interaction.reply({
           embeds: [unauthorizedEmbed(access.reason || 'You do not have permission to submit this modal.')],
@@ -217,7 +190,7 @@ async function handleModal(interaction: ModalSubmitInteraction): Promise<void> {
 async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promise<void> {
   for (const handler of selectMenuHandlers) {
     if (interaction.customId.startsWith(handler.customId)) {
-      const access = checkComponentAccess(interaction.user.id, interaction.member as GuildMember | null, handler.permission);
+      const access = await checkPermission(interaction, handler.permission);
       if (!access.allowed) {
         await interaction.reply({
           embeds: [unauthorizedEmbed(access.reason || 'You do not have permission to use this menu.')],

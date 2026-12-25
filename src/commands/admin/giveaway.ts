@@ -2,17 +2,20 @@ import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   ChannelType,
+  PermissionFlagsBits,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  type BaseInteraction,
   type AutocompleteInteraction,
   type ButtonInteraction,
   type ModalSubmitInteraction,
   type TextBasedChannel,
 } from 'discord.js';
+import { checkPermission, hasAdminAccess } from '../../permissions/guard.js';
 import { PermissionLevel } from '../../permissions/levels.js';
 import type {
   CommandModule,
@@ -40,6 +43,21 @@ const PRIZE_MAX_LENGTH = 200;
 const TITLE_MAX_LENGTH = 100;
 const DESCRIPTION_MAX_LENGTH = 1500;
 const FOOTER_MAX_LENGTH = 150;
+
+function giveawayScope(interaction: BaseInteraction) {
+  return hasAdminAccess(interaction) ? {} : { hostId: interaction.user.id };
+}
+
+async function getManagedGiveaway(
+  interaction: BaseInteraction,
+  giveawayId: string
+) {
+  if (!interaction.guildId) return null;
+  return giveawayService.getGiveawayWithStats(giveawayId, {
+    guildId: interaction.guildId,
+    ...giveawayScope(interaction),
+  });
+}
 
 export const giveawayCommand: CommandModule = {
   data: new SlashCommandBuilder()
@@ -272,14 +290,14 @@ export const giveawayCommand: CommandModule = {
           opt.setName('entries').setDescription('Extra entries to grant (1-20, default 1)').setMinValue(1).setMaxValue(20)
         )
     ),
-  permission: PermissionLevel.ADMIN,
+  permission: PermissionLevel.GIVEAWAY_HOST,
   autocomplete: async (interaction: AutocompleteInteraction) => {
-    if (!interaction.guildId) {
+    if (!interaction.guildId || !(await checkPermission(interaction, PermissionLevel.GIVEAWAY_HOST)).allowed) {
       await interaction.respond([]);
       return;
     }
     const focused = interaction.options.getFocused();
-    const choices = await giveawayService.autocompleteGiveaways(interaction.guildId, focused);
+    const choices = await giveawayService.autocompleteGiveaways(interaction.guildId, focused, giveawayScope(interaction).hostId);
     await interaction.respond(choices);
   },
   execute: async (interaction: ChatInputCommandInteraction) => {
@@ -296,8 +314,8 @@ export const giveawayCommand: CommandModule = {
     // Modal must be shown BEFORE deferReply
     if (sub === 'customize') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const giveaway = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!giveaway || giveaway.guildId !== interaction.guildId) {
+      const giveaway = await getManagedGiveaway(interaction, giveawayId);
+      if (!giveaway) {
         await interaction.reply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
           ephemeral: true,
@@ -424,6 +442,28 @@ export const giveawayCommand: CommandModule = {
         return;
       }
 
+      const pingRole = interaction.options.getRole('ping_role');
+      if (!hasAdminAccess(interaction)) {
+        const channel = interaction.guild?.channels.resolve(targetChannel.id);
+        const permissions = channel?.permissionsFor(interaction.user.id);
+        const sendPermission = channel?.isThread()
+          ? PermissionFlagsBits.SendMessagesInThreads
+          : PermissionFlagsBits.SendMessages;
+        if (!permissions?.has([PermissionFlagsBits.ViewChannel, sendPermission])) {
+          await interaction.editReply({
+            embeds: [errorEmbed('Channel Unavailable', 'Choose a channel where you can view and send messages.')],
+          });
+          return;
+        }
+        if (pingRole && (!pingRole.mentionable || pingRole.id === interaction.guildId) &&
+            !permissions.has(PermissionFlagsBits.MentionEveryone)) {
+          await interaction.editReply({
+            embeds: [errorEmbed('Role Unavailable', 'Choose a role you can mention in that channel or omit the role.')],
+          });
+          return;
+        }
+      }
+
       const requiredSingle = interaction.options.getRole('required_role')?.id;
       const requiredMulti = parseRoleIdsInput(interaction.options.getString('required_roles'));
       const requiredRoleIds = Array.from(
@@ -465,7 +505,7 @@ export const giveawayCommand: CommandModule = {
           bonusEntries: defaultBonusEntries,
           bonusRoles,
           minAccountAgeDays: interaction.options.getInteger('min_account_age'),
-          pingRoleId: interaction.options.getRole('ping_role')?.id ?? null,
+          pingRoleId: pingRole?.id ?? null,
         },
         targetChannel
       );
@@ -486,8 +526,8 @@ export const giveawayCommand: CommandModule = {
       });
     } else if (sub === 'edit') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -589,8 +629,8 @@ export const giveawayCommand: CommandModule = {
       });
     } else if (sub === 'end') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -616,8 +656,8 @@ export const giveawayCommand: CommandModule = {
       });
     } else if (sub === 'reroll') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -644,8 +684,8 @@ export const giveawayCommand: CommandModule = {
       });
     } else if (sub === 'cancel') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -664,7 +704,7 @@ export const giveawayCommand: CommandModule = {
       });
     } else if (sub === 'list') {
       const giveaways = await prisma.giveaway.findMany({
-        where: { guildId: interaction.guildId },
+        where: { guildId: interaction.guildId, ...giveawayScope(interaction) },
         orderBy: { createdAt: 'desc' },
         take: 10,
         include: { _count: { select: { entries: true } } },
@@ -691,8 +731,8 @@ export const giveawayCommand: CommandModule = {
       await interaction.editReply({ embeds: [embed] });
     } else if (sub === 'info') {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
-      const g = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!g || g.guildId !== interaction.guildId) {
+      const g = await getManagedGiveaway(interaction, giveawayId);
+      if (!g) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -729,8 +769,8 @@ export const giveawayCommand: CommandModule = {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
       const role = interaction.options.getRole('role');
 
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -761,8 +801,8 @@ export const giveawayCommand: CommandModule = {
       const giveawayId = interaction.options.getString('giveaway_id', true).trim();
       const role = interaction.options.getRole('role');
 
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -794,8 +834,8 @@ export const giveawayCommand: CommandModule = {
       const role = interaction.options.getRole('role');
       const entries = interaction.options.getInteger('entries') ?? 1;
 
-      const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-      if (!existing || existing.guildId !== interaction.guildId) {
+      const existing = await getManagedGiveaway(interaction, giveawayId);
+      if (!existing) {
         await interaction.editReply({
           embeds: [errorEmbed('Not Found', `No giveaway found with ID \`${giveawayId}\` in this server.`)],
         });
@@ -994,13 +1034,13 @@ export const giveawayParticipantsPageButton: ButtonHandler = {
 
 export const giveawayRerollButton: ButtonHandler = {
   customId: 'giveaway_reroll:',
-  permission: PermissionLevel.ADMIN,
+  permission: PermissionLevel.GIVEAWAY_HOST,
   execute: async (interaction: ButtonInteraction) => {
     const giveawayId = interaction.customId.slice('giveaway_reroll:'.length);
     await interaction.deferReply({ ephemeral: true });
 
-    const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-    if (!existing || existing.guildId !== interaction.guildId) {
+    const existing = await getManagedGiveaway(interaction, giveawayId);
+    if (!existing) {
       await interaction.editReply({
         embeds: [errorEmbed('Not Found', `Giveaway \`${giveawayId}\` could not be found in this server.`)],
       });
@@ -1028,13 +1068,13 @@ export const giveawayRerollButton: ButtonHandler = {
 
 export const giveawayCustomizeModal: ModalHandler = {
   customId: 'giveaway_customize_modal:',
-  permission: PermissionLevel.ADMIN,
+  permission: PermissionLevel.GIVEAWAY_HOST,
   execute: async (interaction: ModalSubmitInteraction) => {
     const giveawayId = interaction.customId.slice('giveaway_customize_modal:'.length);
     await interaction.deferReply({ ephemeral: true });
 
-    const existing = await giveawayService.getGiveawayWithStats(giveawayId);
-    if (!existing || existing.guildId !== interaction.guildId) {
+    const existing = await getManagedGiveaway(interaction, giveawayId);
+    if (!existing) {
       await interaction.editReply({
         embeds: [errorEmbed('Not Found', `Giveaway \`${giveawayId}\` could not be found in this server.`)],
       });

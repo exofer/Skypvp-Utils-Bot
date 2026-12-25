@@ -383,6 +383,13 @@ model PublicCommandSettings {
   @@index([guildId])
 }
 
+model GiveawayHost {
+  guildId String
+  userId  String
+
+  @@id([guildId, userId])
+}
+
 model Giveaway {
   id                String   @id @default(cuid())
   guildId           String

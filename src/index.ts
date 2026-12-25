@@ -61,6 +61,7 @@ import { alertsCommand } from './commands/admin/alerts.js';
 import { trackingCommand } from './commands/admin/tracking.js';
 import { serverStatsCommand } from './commands/admin/serverStats.js';
 import { auctionFeedCommand } from './commands/admin/auctionFeed.js';
+import { giveawayHostCommand } from './commands/admin/giveawayHost.js';
 import {
   giveawayCommand,
   giveawayEnterButton,
@@ -135,6 +136,7 @@ async function bootstrap() {
     serverStatsCommand,
     auctionFeedCommand,
     giveawayCommand,
+    giveawayHostCommand,
     vanityCommand,
     ownerCommand,
     updateLogsCommand,
