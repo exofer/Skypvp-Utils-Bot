@@ -58,8 +58,15 @@ SkyPvP Utils is an advanced telemetry, monitoring, and statistics bot tailored f
 ## 📋 Command Reference
 
 ### Public Commands
+
+Account links are self-reported and scoped to one Discord server. Each member can link one IGN, and each IGN can be linked once per server regardless of capitalization. To update nicknames, give the bot **Manage Nicknames** and place its role above the members it manages.
+
 | Command | Subcommands / Options | Description |
 |---|---|---|
+| `/linkacc` | `<ign>` | Privately confirm your IGN and set it as your server nickname |
+| `/showign` | `[user]` | Show your own or another member’s linked IGN |
+| `/rename` | `[ign]` | Change your linked IGN or reapply it as your nickname |
+| `/unlink` | | Remove your link and restore your previous nickname if the linked nickname is still in use |
 | `/player` | `<username>` | Comprehensive player profile & SkyPvP combat summary |
 | `/profile` | `<username>` | View network profile, level, and ranks |
 | `/stats` | `<username> [interval]` | SkyPvP kills, deaths, KDR, streaks, balance |

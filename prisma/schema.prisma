@@ -65,6 +65,18 @@ model GuildConfig {
   @@index([guildId])
 }
 
+model MinecraftLink {
+  id               String  @id @default(cuid())
+  guildId          String
+  userId           String
+  ign              String
+  ignKey           String
+  previousNickname String?
+
+  @@unique([guildId, userId])
+  @@unique([guildId, ignKey])
+}
+
 model UserProfile {
   id        String   @id @default(cuid())
   discordId String   @unique

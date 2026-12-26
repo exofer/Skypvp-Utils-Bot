@@ -6,6 +6,7 @@ import { createLogger } from './utils/logger.js';
 // Public commands
 import { playerCommand } from './commands/public/player.js';
 import { profileCommand } from './commands/public/profile.js';
+import { accountCommands } from './commands/public/accounts.js';
 import { statsCommand } from './commands/public/stats.js';
 import { compareCommand } from './commands/public/compare.js';
 import { leaderboardCommand } from './commands/public/leaderboard.js';
@@ -54,6 +55,7 @@ const log = createLogger('command-registration');
 const allCommands = [
   playerCommand,
   profileCommand,
+  ...accountCommands,
   statsCommand,
   compareCommand,
   leaderboardCommand,

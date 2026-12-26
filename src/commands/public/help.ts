@@ -19,6 +19,15 @@ export const helpCommand: CommandModule = {
 
     embed.addFields([
       {
+        name: 'Minecraft Account',
+        value:
+          '`/linkacc <ign>` — Link your IGN and set your server nickname after private confirmation\n' +
+          '`/showign [user]` — Look up your own or another member’s linked IGN\n' +
+          '`/rename [ign]` — Change your linked IGN or reapply it as your nickname\n' +
+          '`/unlink` — Remove your link and restore your previous nickname',
+        inline: false,
+      },
+      {
         name: '👤 Player & Combat Features',
         value:
           '`/player <username>` — Comprehensive profile & SkyPvP combat summary\n' +
