@@ -53,8 +53,12 @@ function logCommand(
   reason?: string
 ): void {
   if (!interaction.guildId || PRIVATE_COMMANDS.includes(interaction.commandName)) return;
-  const category: LogCategoryType = permission === PermissionLevel.OWNER
-    ? 'OWNER'
+  const trade = ['trade', 'trades', 'tradeadmin', 'tradeclose'].includes(interaction.commandName);
+  // Trading emits specific listing and thread events. Browsing and cancelled drafts stay quiet.
+  if (trade && outcome === 'Handled' && interaction.commandName !== 'tradeadmin') return;
+  if (trade && outcome === 'Handled' && interaction.options.getSubcommand(false) === 'remove') return;
+  const category: LogCategoryType = trade ? 'TRADE'
+    : permission === PermissionLevel.OWNER ? 'OWNER'
     : permission === PermissionLevel.PUBLIC ? 'COMMAND' : 'ADMIN';
   const path = [
     interaction.commandName,
@@ -73,7 +77,7 @@ function logCommand(
   const level = outcome === 'Failed' ? 'ERROR' : outcome === 'Denied' ? 'WARN' : 'INFO';
   void discordLogger.logEvent(
     interaction.guildId,
-    outcome === 'Failed' ? 'SYSTEM' : category,
+    outcome === 'Failed' && !trade ? 'SYSTEM' : category,
     `${outcome} /${path}`,
     details,
     level

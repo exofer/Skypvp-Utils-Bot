@@ -9,6 +9,7 @@ export const QUEUE_NAMES = {
   STRONGHOLD_MONITOR: 'stronghold-monitor',
   OUTPOST_MONITOR: 'outpost-monitor',
   GIVEAWAY_MONITOR: 'giveaway-monitor',
+  TRADE_MONITOR: 'trade-monitor',
   VANITY_MONITOR: 'vanity-monitor',
   NOTIFICATIONS: 'notifications',
   CLEANUP: 'cleanup',
@@ -33,6 +34,7 @@ export const eventMonitorQueue = new Queue(QUEUE_NAMES.EVENT_MONITOR, defaultQue
 export const kothMonitorQueue = new Queue(QUEUE_NAMES.KOTH_MONITOR, defaultQueueConfig);
 export const strongholdMonitorQueue = new Queue(QUEUE_NAMES.STRONGHOLD_MONITOR, defaultQueueConfig);
 export const outpostMonitorQueue = new Queue(QUEUE_NAMES.OUTPOST_MONITOR, defaultQueueConfig);
+export const tradeMonitorQueue = new Queue(QUEUE_NAMES.TRADE_MONITOR, defaultQueueConfig);
 export const giveawayMonitorQueue = new Queue(QUEUE_NAMES.GIVEAWAY_MONITOR, defaultQueueConfig);
 export const vanityMonitorQueue = new Queue(QUEUE_NAMES.VANITY_MONITOR, defaultQueueConfig);
 export const notificationsQueue = new Queue(QUEUE_NAMES.NOTIFICATIONS, defaultQueueConfig);

@@ -13,6 +13,7 @@ export type LogCategoryType =
   | 'COMMAND'
   | 'ADMIN'
   | 'OWNER'
+  | 'TRADE'
   | 'AUCTION'
   | 'EVENT'
   | 'KOTH'

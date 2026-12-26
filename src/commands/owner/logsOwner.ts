@@ -16,6 +16,7 @@ const ALL_CATEGORIES: LogCategoryType[] = [
   'COMMAND',
   'ADMIN',
   'OWNER',
+  'TRADE',
   'AUCTION',
   'EVENT',
   'KOTH',
@@ -39,7 +40,7 @@ const TEST_FAILURES: Record<Exclude<LogDeliveryResult, 'sent'>, string> = {
 export const logsOwnerCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('ownerlogs')
-    .setDescription('Configure 13-category Discord logging system and audit logs')
+    .setDescription('Configure 14-category Discord logging system and audit logs')
     .addSubcommand((sub) =>
       sub.setName('view').setDescription('View current logging channel configurations and status')
     )
@@ -135,14 +136,14 @@ export const logsOwnerCommand: CommandModule = {
     .addSubcommand((sub) =>
       sub
         .setName('autosetup')
-        .setDescription('Automatically configure all 13 log categories at once')
+        .setDescription('Automatically configure all 14 log categories at once')
         .addStringOption((opt) =>
           opt
             .setName('mode')
             .setDescription('How to organize log channels (default: create_category)')
             .addChoices(
               { name: 'Auto-create private "Bot Logs" category & grouped channels', value: 'create_category' },
-              { name: 'Route all 13 categories to a single channel', value: 'single_channel' }
+              { name: 'Route all 14 categories to a single channel', value: 'single_channel' }
             )
         )
         .addChannelOption((opt) =>
@@ -346,7 +347,7 @@ export const logsOwnerCommand: CommandModule = {
         return;
       }
 
-      // create_category mode: create (or reuse) a private Bot Logs category with 5 grouped channels
+      // create_category mode: create (or reuse) a private Bot Logs category with 6 grouped channels
       try {
         const botMember =
           interaction.guild.members.me ||
@@ -420,6 +421,7 @@ export const logsOwnerCommand: CommandModule = {
 
         const groups: Array<{ name: string; categories: LogCategoryType[] }> = [
           { name: 'cmd-audit-logs', categories: ['COMMAND', 'ADMIN', 'OWNER'] },
+          { name: 'trade-logs', categories: ['TRADE'] },
           { name: 'skypvp-events-logs', categories: ['AUCTION', 'EVENT', 'KOTH', 'STRONGHOLD', 'OUTPOST'] },
           { name: 'chat-bridge-logs', categories: ['CHAT_BRIDGE'] },
           { name: 'mineflayer-logs', categories: ['MINEFLAYER'] },

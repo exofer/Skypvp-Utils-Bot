@@ -71,6 +71,7 @@ model TradeListing {
   guildId     String
   channelId   String
   messageId   String?  @unique
+  pictureName String?
   sellerId    String
   item        String
   askingPrice String
@@ -91,6 +92,11 @@ model TradeOffer {
   threadId  String?      @unique
   createdAt DateTime     @default(now())
 
+  lastActivityAt DateTime?
+  warnedAt       DateTime?
+  closedAt       DateTime?
+
+  @@index([closedAt, lastActivityAt])
   @@unique([listingId, buyerId])
 }
 

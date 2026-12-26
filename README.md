@@ -35,7 +35,7 @@ SkyPvP Utils is an advanced telemetry, monitoring, and statistics bot tailored f
 - **Enterprise Security & Administration**:
   - Three-tier permission architecture: Public, Admin (Server Administrator), and Owner (Bot Owner).
   - Owner multi-co-owner support and public command availability controls (`/ownercommands`, `/ownersettings`).
-  - 13-category structured Discord audit logging with log level filtering and JSON export (`/ownerlogs`).
+  - 14-category structured Discord audit logging with log level filtering and JSON export (`/ownerlogs`).
   - AES-256-GCM encryption at rest for stored Minecraft credentials.
 
 ---
@@ -67,7 +67,7 @@ Account links are self-reported and scoped to one Discord server. Each member ca
 | `/showign` | `[user]` | Show your own or another member’s linked IGN |
 | `/rename` | `[ign]` | Change your linked IGN or reapply it as your nickname |
 | `/unlink` | | Remove your link and restore your previous nickname if the linked nickname is still in use |
-| `/trade` | `<item> <asking_price> <currency>` | Preview the item, price and channel privately. Choose **Post Listing** within 60 seconds to list it for Gold or IGM, or **Cancel** to discard it. |
+| `/trade` | `<item> <asking_price> <currency> [picture]` | Preview the item, price and channel privately. Choose **Post Listing** within 60 seconds to list it for Gold or IGM, or **Cancel** to discard it. |
 | `/trades` | `[user] [page]` | Browse open listings or filter by seller. |
 | `/tradeclose` | `<listing> [sold]` | Withdraw a listing or mark it sold. This locks and archives its offer threads. |
 | `/player` | `<username>` | Comprehensive player profile & SkyPvP combat summary |
@@ -88,7 +88,14 @@ Account links are self-reported and scoped to one Discord server. Each member ca
 
 ### Admin Commands (Requires Server Administrator)
 
-Use `/tradeadmin set channel:#trades` with a standard server text channel. The bot needs View Channel, Send Messages, Embed Links, Read Message History, Create Private Threads, Send Messages in Threads and Manage Threads. Both players need View Channel and Send Messages in Threads. Members can press **Offer** to enter a private thread with the seller, where the bot prompts them for their IGN. Discord moderators with Manage Threads can also see private threads. The bot handles negotiation and listings only. Players exchange items and currency in-game.
+Set the destination with `/tradeadmin set channel:#trades` in a standard text channel. Run `/tradeadmin view` to check bot permissions. The bot needs View Channel, Send Messages, Embed Links, Read Message History, Create Private Threads, Send Messages in Threads and Manage Threads. Grant **Attach Files** for pictures. Both traders need View Channel and Send Messages in Threads.
+
+- Use `/trade` to preview an item, asking price and currency. The optional **picture** accepts PNG, JPEG, GIF or WebP up to 8 MB. Select **Post Listing** within 60 seconds to publish the listing with its picture.
+- **Offer** opens a private thread named `trade-<listing ID>-<buyer username>`. Discord administrators and moderators with Manage Threads can see it. The bot invites configured bot owners who belong to the server and can view the parent channel.
+- **View Listing** opens the public post. **Close Offer** archives only that conversation after confirmation by either trader or an administrator. The seller can confirm **Mark Sold** to close the listing and archive all its offers. Players exchange items and currency in-game.
+- A private reminder mentions both traders after **23 hours** of inactivity. A member reply resets the timer. At **24 hours**, the bot posts a final notice, locks and archives the idle conversation, and keeps the listing open. The worker checks once per minute and uses Discord message timestamps after restarts.
+- Route trading events to a staff channel with `/ownerlogs channel category:TRADE target:#trade-logs`. Private auto-setup creates a separate `trade-logs` channel. Logs include listing and participant references, warnings and closures. Chat contents and linked usernames stay out of the event log.
+
 
 | Command | Subcommands | Description |
 |---|---|---|
@@ -111,7 +118,7 @@ Use `/tradeadmin set channel:#trades` with a standard server text channel. The b
 | `/ownerstronghold` | `channel, role, toggle` | Dedicated Stronghold channel and role bindings |
 | `/owneroutpost` | `channel, interval, toggle, refresh, inspect` | Outpost live board channel and polling interval |
 | `/ownerchat` | `channel, style, toggle` | One-way Minecraft chat bridge channel and style |
-| `/ownerlogs` | `level, view, export, channel, remove, toggle, test` | 13-category logging and audit log export |
+| `/ownerlogs` | `level, view, export, channel, remove, toggle, test` | 14-category logging and audit log export |
 | `/ownersettings` | `view, set, reset, public-commands` | Global bot settings and maintenance mode |
 | `/ownerupdates` | `channel, role, toggle, view, remove, test` | Destination channel and role for release notes |
 | `/updatelogs` | `post, list` | Create, preview, and publish release announcements |

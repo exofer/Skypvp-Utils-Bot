@@ -1,13 +1,14 @@
 import {
-  ChannelType, SlashCommandBuilder, escapeMarkdown,
+  ChannelType, PermissionFlagsBits, SlashCommandBuilder, escapeMarkdown,
   type Guild, type AutocompleteInteraction, type ChatInputCommandInteraction,
 } from 'discord.js';
+import { discordLogger } from '../../services/logging.js';
 import { prisma } from '../../db/prisma.js';
-import { checkPermission } from '../../permissions/guard.js';
+import { checkPermission, hasAdminAccess } from '../../permissions/guard.js';
 import { PermissionLevel } from '../../permissions/levels.js';
 import {
-  OFFER_PREFIX, NO_TRADE_CHANNEL, canChat, closeTrade, configuredChannel, missingTradePermissions,
-  openOffer, priceLabel, publishTrade, tradePreview, tradeUrl,
+  OFFER_PREFIX, OFFER_CONTROL_PREFIX, NO_TRADE_CHANNEL, canChat, closeTrade, configuredChannel, missingTradePermissions,
+  openOffer, priceLabel, publishTrade, tradePreview, tradeUrl, logTrade, type TradePicture,
 } from '../../services/trades.js';
 import type { ButtonHandler, CommandModule } from '../../types/index.js';
 import { confirmAction } from '../../utils/confirmation.js';
@@ -48,13 +49,15 @@ async function tradeAutocomplete(interaction: AutocompleteInteraction, admin: bo
   })));
 }
 
-async function listingChannel(guild: Guild, sellerId: string, expectedId?: string) {
+async function listingChannel(guild: Guild, sellerId: string, picture: TradePicture | undefined, expectedId?: string) {
   const channel = await configuredChannel(guild);
   if (!channel) return { error: warningEmbed('Trading Unavailable', NO_TRADE_CHANNEL) };
   if (expectedId && channel.id !== expectedId) {
     return { error: warningEmbed('Trade Channel Changed', 'Nothing was posted. Run `/trade` again to preview the new channel.') };
   }
   const missing = missingTradePermissions(channel);
+  const bot = guild.members.me;
+  if (picture && (!bot || !channel.permissionsFor(bot).has(PermissionFlagsBits.AttachFiles))) missing.push('Attach Files');
   if (missing.length) {
     return { error: errorEmbed('Missing Bot Permissions', `I need these permissions in <#${channel.id}>: ${missing.join(', ')}.`) };
   }
@@ -65,6 +68,10 @@ async function listingChannel(guild: Guild, sellerId: string, expectedId?: strin
   return { channel };
 }
 
+const pictureExtensions = new Map([
+  ['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif', 'gif'], ['image/webp', 'webp'],
+]);
+
 const tradeCommand: CommandModule = {
   data: new SlashCommandBuilder()
     .setName('trade')
@@ -73,7 +80,9 @@ const tradeCommand: CommandModule = {
     .addStringOption((option) => option.setName('item').setDescription('Item for sale').setRequired(true).setMinLength(1).setMaxLength(100))
     .addStringOption((option) => option.setName('asking_price').setDescription('Positive price, e.g. 500, 1,000 or 2.5m').setRequired(true).setMaxLength(24))
     .addStringOption((option) => option.setName('currency').setDescription('Currency for the asking price').setRequired(true)
-      .addChoices({ name: 'Gold', value: 'gold' }, { name: 'IGM', value: 'igm' })),
+      .addChoices({ name: 'Gold', value: 'gold' }, { name: 'IGM', value: 'igm' }))
+    .addAttachmentOption((option) => option.setName('picture')
+      .setDescription('Optional PNG, JPEG, GIF or WebP of your item (up to 8 MB)')),
   permission: PermissionLevel.PUBLIC,
   execute: async (interaction) => {
     const guild = await start(interaction);
@@ -94,15 +103,28 @@ const tradeCommand: CommandModule = {
       return;
     }
 
+    const upload = interaction.options.getAttachment('picture');
+    let picture: TradePicture | undefined;
+    if (upload) {
+      const extension = pictureExtensions.get(upload.contentType?.split(';')[0]?.toLowerCase() ?? '');
+      if (!extension || !upload.width || !upload.height || upload.size > 8 * 1024 * 1024) {
+        await interaction.editReply({ embeds: [errorEmbed('Invalid Picture', 'Attach a PNG, JPEG, GIF or WebP image up to 8 MB.')] });
+        return;
+      }
+      picture = { url: upload.url, name: `trade-${interaction.id}.${extension}` };
+    }
+
     const terms = { item, askingPrice: price, currency, sellerId: interaction.user.id };
-    const initial = await listingChannel(guild, terms.sellerId);
+    const initial = await listingChannel(guild, terms.sellerId, picture);
     if (!initial.channel) {
       await interaction.editReply({ embeds: [initial.error] });
       return;
     }
+    const preview = tradePreview(terms, initial.channel.id);
+    if (picture) preview.setImage(picture.url);
     const confirmed = await confirmAction(interaction, {
       prefix: 'trade',
-      preview: tradePreview(terms, initial.channel.id),
+      preview,
       confirmLabel: 'Post Listing',
       cancelled: 'Your listing was not posted.',
     });
@@ -117,14 +139,17 @@ const tradeCommand: CommandModule = {
     let listing;
     try {
       // Never publish a preview to a different destination or after trading has been paused.
-      const current = await listingChannel(guild, terms.sellerId, initial.channel.id);
+      const current = await listingChannel(guild, terms.sellerId, picture, initial.channel.id);
       if (!current.channel) {
         await finish(current.error);
         return;
       }
-      listing = await publishTrade(current.channel, terms);
+      listing = await publishTrade(current.channel, terms, picture);
     } catch (error) {
       log.error({ guildId: guild.id, error }, 'Could not publish trade');
+      void discordLogger.logEvent(guild.id, 'TRADE', 'Listing publication failed', {
+        Seller: `<@${interaction.user.id}>`, Channel: `<#${initial.channel.id}>`,
+      }, 'ERROR');
       await finish(errorEmbed('Couldn’t Post Listing', 'Check the trade channel and bot permissions, then try again.'));
       return;
     }
@@ -169,11 +194,92 @@ export const tradeOfferButton: ButtonHandler = {
       await interaction.editReply({ embeds: [result] });
     } catch (error: any) {
       log.warn({ guildId: guild.id, listingId: listing.id, error }, 'Failed to open trade thread');
+      void discordLogger.logEvent(guild.id, 'TRADE', 'Could not open private offer', {
+        Buyer: `<@${interaction.user.id}>`, Seller: `<@${listing.sellerId}>`, Listing: listing.id, DiscordCode: error?.code,
+      }, 'WARN');
       const reason = error?.code === 10007
         ? 'A participant is no longer in this server.'
         : 'Check that the listing is open and the bot has permission to invite both members.';
       await interaction.editReply({ embeds: [errorEmbed('Couldn’t Open Offer Thread', reason)] });
     }
+  },
+};
+
+export const tradeControlButton: ButtonHandler = {
+  customId: OFFER_CONTROL_PREFIX,
+  permission: PermissionLevel.PUBLIC,
+  execute: async (interaction) => {
+    await interaction.deferReply({ ephemeral: true });
+    const { guild, channel } = interaction;
+    const [action, offerId] = interaction.customId.slice(OFFER_CONTROL_PREFIX.length).split(':');
+    const finish = (embed: ReturnType<typeof infoEmbed>) => interaction.editReply({ embeds: [embed], components: [] });
+    if (!guild || channel?.type !== ChannelType.PrivateThread || !channel.parentId || !offerId || (action !== 'close' && action !== 'sold')) {
+      await finish(errorEmbed('Invalid Offer', 'Use the controls in the original private offer thread.'));
+      return;
+    }
+    const where = {
+      id: offerId, threadId: channel.id, closedAt: null,
+      listing: { guildId: guild.id, channelId: channel.parentId, status: 'OPEN' },
+    };
+    const offer = await prisma.tradeOffer.findUnique({ where, include: { listing: true } });
+    if (!offer || channel.locked) {
+      await finish(warningEmbed('🔒 Offer Unavailable', 'This offer or its listing is already closed.'));
+      return;
+    }
+    const { listing } = offer;
+    const seller = interaction.user.id === listing.sellerId;
+    const sold = action === 'sold';
+    if (sold && !seller) {
+      await finish(errorEmbed('Seller Only', 'Only the seller can mark this listing as sold.'));
+      return;
+    }
+    if (!seller && interaction.user.id !== offer.buyerId && !hasAdminAccess(interaction)) {
+      await finish(errorEmbed('Access Denied', 'Only the two traders or server staff can close this offer.'));
+      return;
+    }
+
+    const description = sold
+      ? 'This marks the listing sold and archives **all** offer threads for this item.'
+      : 'This locks and archives **only this conversation**. The listing stays open for other buyers.';
+    const confirmed = await confirmAction(interaction, {
+      prefix: 'offer',
+      preview: warningEmbed(sold ? '✅ Mark Listing Sold?' : '🔒 Close This Offer?', description)
+        .addFields({ name: '📦 Item', value: escapeMarkdown(listing.item), inline: true },
+          { name: '💵 Asking Price', value: priceLabel(listing), inline: true })
+        .setFooter({ text: 'SkyPvP Trading • Confirm within 60 seconds' }),
+      confirmLabel: sold ? 'Mark Sold' : 'Close Offer',
+      destructive: !sold,
+      cancelled: 'No changes were made to this offer.',
+    });
+    if (!confirmed) return;
+
+    const access = await checkPermission(interaction, PermissionLevel.PUBLIC);
+    if (!access.allowed || (!seller && interaction.user.id !== offer.buyerId && !hasAdminAccess(interaction))) {
+      await finish(errorEmbed('Access Denied', access.reason ?? 'You no longer have access to this control.'));
+      return;
+    }
+    const active = await prisma.tradeOffer.findUnique({ where, select: { id: true } });
+    if (!active || channel.locked) {
+      await finish(warningEmbed('🔒 Offer Unavailable', 'This conversation or listing has already closed.'));
+      return;
+    }
+    if (sold) {
+      await finish(await closeTrade(guild, listing.id, interaction.user.id, 'SOLD'));
+      return;
+    }
+
+    try {
+      await channel.edit({ locked: true, archived: true, reason: `Offer closed by ${interaction.user.id}` });
+    } catch (error) {
+      log.warn({ error, offerId }, 'Could not lock trade offer');
+      await finish(errorEmbed('Couldn’t Close Offer', 'Check that the bot has **Manage Threads** and try again.'));
+      return;
+    }
+    await prisma.tradeOffer.updateMany({ where: { id: offerId, closedAt: null }, data: { closedAt: new Date() } });
+    logTrade(listing, '🔒 Offer closed', {
+      Buyer: `<@${offer.buyerId}>`, ClosedBy: `<@${interaction.user.id}>`, Thread: `<#${channel.id}>`,
+    });
+    await finish(successEmbed('🔒 Offer Closed', 'This conversation has been archived. The listing remains open.'));
   },
 };
 
@@ -265,7 +371,7 @@ const tradeAdminCommand: CommandModule = {
     const sub = interaction.options.getSubcommand();
     if (sub === 'remove') {
       const id = interaction.options.getString('listing', true).trim();
-      const removed = await closeTrade(guild, id, undefined, 'REMOVED');
+      const removed = await closeTrade(guild, id, undefined, 'REMOVED', interaction.user.id);
       await interaction.editReply({ embeds: [removed] });
       return;
     }
@@ -274,7 +380,7 @@ const tradeAdminCommand: CommandModule = {
       const [channel, listings, offers] = await Promise.all([
         configuredChannel(guild),
         prisma.tradeListing.count({ where: open }),
-        prisma.tradeOffer.count({ where: { listing: open, threadId: { not: null } } }),
+        prisma.tradeOffer.count({ where: { listing: open, threadId: { not: null }, closedAt: null } }),
       ]);
       const summary = channel ? `New listings go to <#${channel.id}>.` : NO_TRADE_CHANNEL;
       const embed = infoEmbed('⚙️ Trade Settings', summary).addFields(

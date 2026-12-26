@@ -12,6 +12,7 @@ export interface JobHandlers {
   kothMonitor?: (job: Job) => Promise<void>;
   strongholdMonitor?: (job: Job) => Promise<void>;
   outpostMonitor?: (job: Job) => Promise<void>;
+  tradeMonitor?: (job: Job) => Promise<void>;
   giveawayMonitor?: (job: Job) => Promise<void>;
   vanityMonitor?: (job: Job) => Promise<void>;
   notifications?: (job: Job) => Promise<void>;
@@ -29,6 +30,7 @@ export class WorkerManager {
       [QUEUE_NAMES.KOTH_MONITOR, handlers.kothMonitor],
       [QUEUE_NAMES.STRONGHOLD_MONITOR, handlers.strongholdMonitor],
       [QUEUE_NAMES.OUTPOST_MONITOR, handlers.outpostMonitor],
+      [QUEUE_NAMES.TRADE_MONITOR, handlers.tradeMonitor],
       [QUEUE_NAMES.GIVEAWAY_MONITOR, handlers.giveawayMonitor],
       [QUEUE_NAMES.VANITY_MONITOR, handlers.vanityMonitor],
       [QUEUE_NAMES.NOTIFICATIONS, handlers.notifications],
@@ -46,7 +48,7 @@ export class WorkerManager {
         },
         {
           connection: redis,
-          concurrency: 5,
+          concurrency: queueName === QUEUE_NAMES.TRADE_MONITOR ? 1 : 5,
         }
       );
 

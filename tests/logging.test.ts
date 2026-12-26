@@ -196,6 +196,20 @@ describe('Command log routing', () => {
     } as any);
   }
 
+  it('exposes the dedicated TRADE destination and keeps handled listing events out of general command logs', async () => {
+    const channel = logsOwnerCommand.data.toJSON().options?.find((sub) => sub.name === 'channel') as any;
+    expect(channel.options.find((opt: any) => opt.name === 'category').choices)
+      .toContainEqual({ name: 'TRADE', value: 'TRADE' });
+    const send = vi.spyOn(discordLogger, 'logEvent').mockResolvedValue('sent');
+    await invoke('trade', async () => {});
+    await invoke('trades', async () => {});
+    expect(send).not.toHaveBeenCalled();
+    await invoke('tradeadmin', async () => {}, 'set');
+    expect(send).toHaveBeenCalledWith('guild', 'TRADE', 'Handled /tradeadmin set', expect.any(Object), 'INFO');
+    await invoke('trade', async () => { throw new Error('test failure'); });
+    expect(send).toHaveBeenLastCalledWith('guild', 'TRADE', expect.stringContaining('Failed /trade'), expect.any(Object), 'ERROR');
+  });
+
   it.each(['set', 'remove', 'list', 'clear'])('keeps /gwinner %s out of Discord on completion, denial and failure', async (sub) => {
     const send = vi.spyOn(discordLogger, 'logEvent').mockResolvedValue('sent');
     await invoke('gwinner', async () => {}, sub);

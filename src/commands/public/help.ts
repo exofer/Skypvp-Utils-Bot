@@ -30,7 +30,8 @@ export const helpCommand: CommandModule = {
       {
         name: 'Player Trading',
         value:
-          '`/trade <item> <asking_price> <currency>` — Review and confirm your Gold or IGM listing privately before posting.\n' +
+          '`/trade <item> <asking_price> <currency> [picture]` — Add an optional picture and confirm your Gold or IGM listing privately.\n' +
+          '**Offer** opens a private thread. Reply to reset the 24-hour inactivity timer.\n' +
           '`/trades [user] [page]` — Browse open listings by seller\n' +
           '`/tradeclose <listing> [sold]` — Withdraw your listing or mark it sold and archive its offer threads',
         inline: false,
@@ -116,7 +117,7 @@ export const helpCommand: CommandModule = {
           '`/ownerstronghold <channel|role|toggle>` — Stronghold alerts setup\n' +
           '`/owneroutpost <channel|interval|toggle|refresh|inspect>` — Outpost monitor setup\n' +
           '`/ownerchat <channel|style|toggle>` — One-way Minecraft chat bridge\n' +
-          '`/ownerlogs <level|view|export|channel|remove|toggle|test|autosetup>` — 13-category audit logging\n' +
+          '`/ownerlogs <level|view|export|channel|remove|toggle|test|autosetup>` — 14-category audit logging\n' +
           '`/ownersettings <view|set|reset|public-commands>` — Global bot settings\n' +
           '`/ownerupdates <channel|role|toggle|view|remove|test>` — Destination channel for release notes\n' +
           '`/updatelogs <post|list>` — Create and publish release announcements\n' +

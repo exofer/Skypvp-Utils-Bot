@@ -22,6 +22,7 @@ import {
   strongholdMonitorQueue,
   outpostMonitorQueue,
   giveawayMonitorQueue,
+  tradeMonitorQueue,
   vanityMonitorQueue,
 } from './jobs/queues.js';
 import { POLLING_INTERVALS } from './config/constants.js';
@@ -29,6 +30,7 @@ import { POLLING_INTERVALS } from './config/constants.js';
 // Import all background job processors
 import { processPlayerPolling } from './jobs/player-polling.js';
 import { processAuctionPolling } from './jobs/auction-polling.js';
+import { processTradeMonitor } from './jobs/trade-monitor.js';
 import { processGiveawayMonitor } from './jobs/giveaway-monitor.js';
 import { processVanityMonitor } from './jobs/vanity-monitor.js';
 import {
@@ -42,7 +44,7 @@ import { processOutpostMonitor } from './jobs/outpost-monitor.js';
 import { playerCommand } from './commands/public/player.js';
 import { profileCommand } from './commands/public/profile.js';
 import { accountCommands } from './commands/public/accounts.js';
-import { tradeCommands, tradeOfferButton } from './commands/public/trade.js';
+import { tradeCommands, tradeOfferButton, tradeControlButton } from './commands/public/trade.js';
 import { statsCommand } from './commands/public/stats.js';
 import { compareCommand } from './commands/public/compare.js';
 import { leaderboardCommand } from './commands/public/leaderboard.js';
@@ -164,6 +166,7 @@ async function bootstrap() {
   }
   registerButtonHandler(giveawayEnterButton);
   registerButtonHandler(tradeOfferButton);
+  registerButtonHandler(tradeControlButton);
   registerButtonHandler(giveawayParticipantsButton);
   registerButtonHandler(giveawayParticipantsPageButton);
   registerButtonHandler(giveawayRerollButton);
@@ -179,6 +182,7 @@ async function bootstrap() {
     strongholdMonitor: processStrongholdMonitor,
     outpostMonitor: processOutpostMonitor,
     giveawayMonitor: processGiveawayMonitor,
+    tradeMonitor: () => processTradeMonitor(client),
     vanityMonitor: processVanityMonitor,
   });
 
@@ -217,6 +221,12 @@ async function bootstrap() {
     'outpost-monitor-scheduler',
     { every: POLLING_INTERVALS.OUTPOST },
     { name: 'monitor-outposts' }
+  );
+
+  await tradeMonitorQueue.upsertJobScheduler(
+    'trade-monitor-scheduler',
+    { every: 60_000 },
+    { name: 'monitor-offer-threads' }
   );
 
   await giveawayMonitorQueue.upsertJobScheduler(

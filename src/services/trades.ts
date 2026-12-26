@@ -1,8 +1,10 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits,
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits,
   ThreadAutoArchiveDuration, escapeMarkdown,
   type Guild, type GuildMember, type TextChannel, type TextThreadChannel,
 } from 'discord.js';
+import { discordLogger } from './logging.js';
+import { getOwnerIds } from '../permissions/guard.js';
 import { Prisma, type TradeListing } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { APP, COLORS } from '../config/constants.js';
@@ -10,6 +12,12 @@ import { errorEmbed, infoEmbed, successEmbed, warningEmbed } from '../utils/embe
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('trades');
+export const OFFER_CONTROL_PREFIX = 'trade_control:';
+export interface TradePicture {
+  url: string;
+  name: string;
+}
+
 export const OFFER_PREFIX = 'trade_offer:';
 export const NO_TRADE_CHANNEL = 'Trading is paused or unconfigured. Ask an admin to set the trade channel with `/tradeadmin set`.';
 
@@ -57,6 +65,16 @@ export function tradeUrl(listing: TradeListing) {
   return `https://discord.com/channels/${listing.guildId}/${listing.channelId}/${listing.messageId}`;
 }
 
+export function logTrade(listing: TradeListing, event: string, details: Record<string, unknown> = {}) {
+  void discordLogger.logEvent(listing.guildId, 'TRADE', event, {
+    Listing: `[View listing](${tradeUrl(listing)}) • \`${listing.id}\``,
+    Item: escapeMarkdown(listing.item),
+    AskingPrice: priceLabel(listing),
+    Seller: `<@${listing.sellerId}>`,
+    ...details,
+  });
+}
+
 function tradeCard(terms: TradeTerms, title: string, description: string) {
   const gold = terms.currency === 'gold';
   return infoEmbed(title, description)
@@ -70,7 +88,7 @@ function tradeCard(terms: TradeTerms, title: string, description: string) {
 
 export function tradePreview(terms: TradeTerms, channelId: string) {
   return tradeCard(terms, '🏷️ Review Your Listing',
-    `Post this listing in <#${channelId}>? Buyers can open a private thread with you by pressing **Offer**.`)
+    `Post this listing in <#${channelId}>? Buyers can open a private offer thread with you. Staff and bot owners can also access it.`)
     .setFooter({ text: 'SkyPvP Trading • Confirm within 60 seconds' });
 }
 
@@ -81,16 +99,17 @@ function listingPayload(listing: TradeListing) {
   const footer = { text: `${APP.FOOTER} • Listing ID: ${listing.id}` };
   if (removed) {
     const embed = warningEmbed('🛡️ Listing Removed', 'A moderator removed this listing and stopped new offers.');
-    return { embeds: [embed.setFooter(footer)], components: [], allowedMentions: { parse: [] } };
+    return { embeds: [embed.setFooter(footer)], components: [], attachments: [], allowedMentions: { parse: [] } };
   }
 
   const title = open ? '🏷️ SkyPvP Trade' : sold ? '✅ Trade Sold' : '🔒 Trade Closed';
   const description = open
-    ? 'Press **Offer** to discuss a price with the seller in a private thread.'
+    ? 'Press **Offer** to negotiate privately with the seller. Staff and bot owners can also access the thread.'
     : sold ? 'The seller marked this item as sold.' : 'The seller withdrew this listing.';
   const embed = tradeCard(listing, title, description)
     .setFooter(footer)
     .setTimestamp(listing.createdAt);
+  if (listing.pictureName) embed.setImage(`attachment://${listing.pictureName}`);
   if (!open) embed.setColor(sold ? COLORS.SUCCESS : COLORS.CHAT);
   const button = new ButtonBuilder()
     .setCustomId(OFFER_PREFIX + listing.id)
@@ -102,14 +121,20 @@ function listingPayload(listing: TradeListing) {
   return { embeds: [embed], components: [row], allowedMentions: { parse: [] } };
 }
 
-export async function publishTrade(channel: TextChannel, terms: TradeTerms) {
+export async function publishTrade(channel: TextChannel, terms: TradeTerms, picture?: TradePicture) {
   const listing = await prisma.tradeListing.create({
-    data: { guildId: channel.guild.id, channelId: channel.id, ...terms },
+    data: { guildId: channel.guild.id, channelId: channel.id, ...terms, pictureName: picture?.name },
   });
   let post;
   try {
-    post = await channel.send(listingPayload(listing));
-    return await prisma.tradeListing.update({ where: { id: listing.id }, data: { messageId: post.id } });
+    // Copy the slash attachment onto the public post, which outlives the private preview.
+    post = await channel.send({
+      ...listingPayload(listing),
+      files: picture ? [new AttachmentBuilder(picture.url, { name: picture.name })] : [],
+    });
+    const published = await prisma.tradeListing.update({ where: { id: listing.id }, data: { messageId: post.id } });
+    logTrade(published, '🏷️ Listing posted', { Picture: picture ? 'Attached' : undefined });
+    return published;
   } catch (error) {
     await post?.delete().catch((err) => log.warn({ err, listingId: listing.id }, 'Failed to remove incomplete trade post'));
     await prisma.tradeListing.delete({ where: { id: listing.id } });
@@ -117,17 +142,50 @@ export async function publishTrade(channel: TextChannel, terms: TradeTerms) {
   }
 }
 
-async function existingThread(channel: TextChannel, threadId: string) {
+async function existingThread(channel: TextChannel, threadId: string, closed: boolean) {
   try {
     const thread = await channel.guild.channels.fetch(threadId, { force: true });
     if (thread?.type !== ChannelType.PrivateThread || thread.parentId !== channel.id) return null;
-    if (thread.locked) return warningEmbed('🔒 Offer Locked', 'A moderator locked this offer thread.');
+    if (thread.locked) return warningEmbed('🔒 Offer Closed', 'This conversation has been locked. Contact a moderator if it needs to be reopened.');
     if (thread.archived) await thread.setArchived(false);
+    if (closed) {
+      await prisma.tradeOffer.updateMany({
+        where: { threadId, closedAt: { not: null }, listing: { status: 'OPEN' } },
+        data: { closedAt: null, lastActivityAt: new Date(), warnedAt: null },
+      });
+    }
     return infoEmbed('💬 Existing Offer', `Continue your offer in <#${thread.id}>.`);
   } catch (error: any) {
     if (error?.code === 10003) return null; // Deleted thread
     throw error;
   }
+}
+
+async function inviteTradeOwners(thread: TextThreadChannel, sellerId: string, buyerId: string) {
+  // Discord grants administrators and members with Manage Threads access automatically.
+  // Bot owners may be ordinary guild members, so explicitly invite them.
+  const owners = new Set(getOwnerIds());
+  owners.delete(sellerId);
+  owners.delete(buyerId);
+  for (const userId of owners) {
+    try {
+      await thread.members.add(userId);
+    } catch (error: any) {
+      // An owner may not belong to this guild or have access to the parent channel.
+      if (error?.code !== 10007 && error?.code !== 10013) {
+        log.warn({ threadId: thread.id, userId, code: error?.code }, 'Could not invite a bot owner to the private offer');
+      }
+    }
+  }
+}
+
+function offerControls(listing: TradeListing, offerId: string) {
+  const link = new ButtonBuilder().setLabel('View Listing').setStyle(ButtonStyle.Link).setURL(tradeUrl(listing));
+  const sold = new ButtonBuilder().setLabel('Mark Sold').setEmoji('✅').setStyle(ButtonStyle.Success)
+    .setCustomId(`${OFFER_CONTROL_PREFIX}sold:${offerId}`);
+  const close = new ButtonBuilder().setLabel('Close Offer').setEmoji('🔒').setStyle(ButtonStyle.Danger)
+    .setCustomId(`${OFFER_CONTROL_PREFIX}close:${offerId}`);
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(link, sold, close);
 }
 
 export async function openOffer(channel: TextChannel, listing: TradeListing, buyerId: string) {
@@ -144,7 +202,7 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
   const pair = { listingId: listing.id, buyerId };
   const previous = await prisma.tradeOffer.findUnique({ where: { listingId_buyerId: pair } });
   if (previous?.threadId) {
-    const existing = await existingThread(channel, previous.threadId);
+    const existing = await existingThread(channel, previous.threadId, !!previous.closedAt);
     if (existing) return existing;
     await prisma.tradeOffer.deleteMany({ where: { id: previous.id, threadId: previous.threadId } });
   } else if (previous) {
@@ -163,34 +221,53 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
 
   let thread: TextThreadChannel | undefined;
   try {
-    const linked = await prisma.minecraftLink.findUnique({
-      where: { guildId_userId: { guildId: guild.id, userId: buyerId } }, select: { ign: true },
+    const links = await prisma.minecraftLink.findMany({
+      where: { guildId: guild.id, userId: { in: [buyerId, listing.sellerId] } },
+      select: { userId: true, ign: true },
     });
+    const buyerIgn = links.find((link) => link.userId === buyerId)?.ign;
+    const sellerIgn = links.find((link) => link.userId === listing.sellerId)?.ign;
     // Starting from the public message would create a public thread.
     thread = await channel.threads.create({
       type: ChannelType.PrivateThread,
-      name: `Trade • ${listing.id.slice(-8)}`,
+      name: `trade-${listing.id}-${buyer.user.username}`,
       invitable: false,
       autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
       reason: `Offer on trade ${listing.id}`,
     });
     await thread.members.add(listing.sellerId);
     await thread.members.add(buyerId);
-    const question = linked
-      ? `Is \`${linked.ign}\` still your IGN? Confirm it here and share your offer.`
-      : 'What is your in-game name (IGN)? Send it here along with your offer.';
-    const embed = tradeCard(listing, '🤝 Private Trade Offer', `[View the original listing](${tradeUrl(listing)})`)
-      .addFields({ name: '🎮 Your IGN & Offer', value: `<@${buyerId}> ${question}` });
+    await inviteTradeOwners(thread, listing.sellerId, buyerId);
+    const question = buyerIgn
+      ? 'Confirm your linked IGN below and share your offer.'
+      : 'Send your Minecraft username (IGN) and your offer here.';
+    const embed = tradeCard(listing, '🤝 Private Trade Offer', `<@${buyerId}> ${question}`)
+      .addFields(
+        { name: '💬 Buyer', value: `<@${buyerId}>`, inline: true },
+        { name: '🎮 Buyer IGN', value: buyerIgn ? `\`${buyerIgn}\`` : 'Not linked', inline: true },
+        { name: '🎮 Seller IGN', value: sellerIgn ? `\`${sellerIgn}\`` : 'Not linked', inline: true },
+        {
+          name: '🔒 Closing the Trade',
+          value: '**Close Offer** archives only this conversation. The seller can use **Mark Sold** to close the listing and all offers.',
+        }
+      )
+      .addFields({
+        name: '⏱️ Inactivity Timer',
+        value: 'This thread closes after **24 hours** without a reply. I’ll remind you **1 hour** before closing.',
+      })
+      .setFooter({ text: 'SkyPvP Trading • Self-reported IGNs • Staff and bot owners can access this thread' });
     await thread.send({
       content: `<@${buyerId}> • <@${listing.sellerId}>`,
       embeds: [embed],
+      components: [offerControls(listing, offer.id)],
       allowedMentions: { users: [buyerId, listing.sellerId], parse: [] },
     });
     const { count } = await prisma.tradeOffer.updateMany({
       where: { id: offer.id, listing: { status: 'OPEN' } },
-      data: { threadId: thread.id },
+      data: { threadId: thread.id, lastActivityAt: new Date() },
     });
     if (!count) throw new Error('The trade closed during thread creation.');
+    logTrade(listing, '💬 Offer opened', { Buyer: `<@${buyerId}>`, Thread: `<#${thread.id}>` });
     return successEmbed('💬 Offer Thread Ready', `Share your IGN and offer in <#${thread.id}>.`);
   } catch (error) {
     await thread?.delete().catch((err) => log.warn({ err, listingId: listing.id }, 'Failed to clean up incomplete offer thread'));
@@ -199,13 +276,13 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
   }
 }
 
-export async function closeTrade(guild: Guild, id: string, sellerId: string | undefined, status: 'CLOSED' | 'SOLD' | 'REMOVED') {
+export async function closeTrade(guild: Guild, id: string, sellerId: string | undefined, status: 'CLOSED' | 'SOLD' | 'REMOVED', actorId = sellerId) {
   const where = { id, guildId: guild.id, sellerId, status: 'OPEN' };
   const { count } = await prisma.tradeListing.updateMany({ where, data: { status } });
   if (!count) return errorEmbed('Listing Unavailable', 'No matching open listing was found. Check the listing ID.');
   const listing = await prisma.tradeListing.findUniqueOrThrow({
     where: { id },
-    include: { offers: { where: { threadId: { not: null } } } },
+    include: { offers: { where: { threadId: { not: null }, closedAt: null } } },
   });
 
   // The closed state blocks stale buttons even if the Discord post has been deleted.
@@ -224,7 +301,7 @@ export async function closeTrade(guild: Guild, id: string, sellerId: string | un
     if (!threadId) continue;
     try {
       const thread = await guild.channels.fetch(threadId);
-      if (thread?.type === ChannelType.PrivateThread && thread.parentId === listing.channelId) {
+      if (thread?.type === ChannelType.PrivateThread && thread.parentId === listing.channelId && !(thread.archived && thread.locked)) {
         await thread.edit({ locked: true, archived: true, reason: `Trade ${id} closed` });
       }
     } catch (error: any) {
@@ -235,6 +312,11 @@ export async function closeTrade(guild: Guild, id: string, sellerId: string | un
     }
   }
   const title = status === 'SOLD' ? '✅ Trade Sold' : status === 'REMOVED' ? '🛡️ Listing Removed' : '🔒 Trade Closed';
+  logTrade(listing, title, {
+    ClosedBy: actorId ? `<@${actorId}>` : undefined,
+    OfferThreads: listing.offers.length,
+    UpdateFailures: failed || undefined,
+  });
   const summary = `**${escapeMarkdown(listing.item)}** • ${priceLabel(listing)}`;
   if (failed) {
     return warningEmbed(title, `${summary}\nDiscord couldn’t update ${failed} message(s) or thread(s). Ask an admin to check the bot’s permissions.`);
