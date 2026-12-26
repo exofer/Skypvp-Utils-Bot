@@ -7,6 +7,7 @@ import { createLogger } from './utils/logger.js';
 import { playerCommand } from './commands/public/player.js';
 import { profileCommand } from './commands/public/profile.js';
 import { accountCommands } from './commands/public/accounts.js';
+import { tradeCommands } from './commands/public/trade.js';
 import { statsCommand } from './commands/public/stats.js';
 import { compareCommand } from './commands/public/compare.js';
 import { leaderboardCommand } from './commands/public/leaderboard.js';
@@ -56,6 +57,7 @@ const allCommands = [
   playerCommand,
   profileCommand,
   ...accountCommands,
+  ...tradeCommands,
   statsCommand,
   compareCommand,
   leaderboardCommand,

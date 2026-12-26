@@ -28,6 +28,14 @@ export const helpCommand: CommandModule = {
         inline: false,
       },
       {
+        name: 'Player Trading',
+        value:
+          '`/trade <item> <asking_price> <currency>` — Sell for Gold or IGM. Press **Offer** to discuss a listing privately.\n' +
+          '`/trades [user] [page]` — Browse open listings by seller\n' +
+          '`/tradeclose <listing> [sold]` — Withdraw your listing or mark it sold and archive its offer threads',
+        inline: false,
+      },
+      {
         name: '👤 Player & Combat Features',
         value:
           '`/player <username>` — Comprehensive profile & SkyPvP combat summary\n' +
@@ -84,6 +92,7 @@ export const helpCommand: CommandModule = {
           '`/server stats` — View server & bot performance metrics\n' +
           '`/giveaway <create|edit|customize|end|reroll|cancel|list|info>` — Customizable giveaways\n' +
           '`/giveaway-host <grant|revoke|list>` — Manage giveaway hosts in this server\n' +
+          '`/tradeadmin <set|view|disable|remove>` — Set the trade channel and moderate listings\n' +
           '`/vanity <setup|toggle|view|sync|check>` — Vanity status auto-role checker',
         inline: false,
       });

@@ -24,6 +24,7 @@ model GuildConfig {
   outpostChannelId        String?
   chatBridgeChannelId     String?
   updatesChannelId        String?
+  tradeChannelId          String?
 
   // Specific event channel overrides
   floralFortuneChannelId  String?
@@ -63,6 +64,34 @@ model GuildConfig {
   logConfigurations LogConfiguration[]
 
   @@index([guildId])
+}
+
+model TradeListing {
+  id          String   @id @default(cuid())
+  guildId     String
+  channelId   String
+  messageId   String?  @unique
+  sellerId    String
+  item        String
+  askingPrice String
+  currency    String
+  status      String   @default("OPEN")
+  createdAt   DateTime @default(now())
+  offers      TradeOffer[]
+
+  @@index([guildId, status, createdAt])
+  @@index([guildId, sellerId, status])
+}
+
+model TradeOffer {
+  id        String       @id @default(cuid())
+  listingId String
+  listing   TradeListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  buyerId   String
+  threadId  String?      @unique
+  createdAt DateTime     @default(now())
+
+  @@unique([listingId, buyerId])
 }
 
 model MinecraftLink {

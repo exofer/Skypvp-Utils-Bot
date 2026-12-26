@@ -67,6 +67,9 @@ Account links are self-reported and scoped to one Discord server. Each member ca
 | `/showign` | `[user]` | Show your own or another member’s linked IGN |
 | `/rename` | `[ign]` | Change your linked IGN or reapply it as your nickname |
 | `/unlink` | | Remove your link and restore your previous nickname if the linked nickname is still in use |
+| `/trade` | `<item> <asking_price> <currency>` | Post a listing for Gold or IGM. Prices accept amounts like `1,000` or `2.5m`. |
+| `/trades` | `[user] [page]` | Browse open listings or filter by seller. |
+| `/tradeclose` | `<listing> [sold]` | Withdraw a listing or mark it sold. This locks and archives its offer threads. |
 | `/player` | `<username>` | Comprehensive player profile & SkyPvP combat summary |
 | `/profile` | `<username>` | View network profile, level, and ranks |
 | `/stats` | `<username> [interval]` | SkyPvP kills, deaths, KDR, streaks, balance |
@@ -84,8 +87,12 @@ Account links are self-reported and scoped to one Discord server. Each member ca
 | `/ping` | | Independent latency telemetry (Gateway, REST, DB, Redis, API) |
 
 ### Admin Commands (Requires Server Administrator)
+
+Use `/tradeadmin set channel:#trades` with a standard server text channel. The bot needs View Channel, Send Messages, Embed Links, Read Message History, Create Private Threads, Send Messages in Threads and Manage Threads. Both players need View Channel and Send Messages in Threads. Members can press **Offer** to enter a private thread with the seller, where the bot prompts them for their IGN. Discord moderators with Manage Threads can also see private threads. The bot handles negotiation and listings only. Players exchange items and currency in-game.
+
 | Command | Subcommands | Description |
 |---|---|---|
+| `/tradeadmin` | `set, view, disable, remove` | Set the channel, check bot permissions, pause trading or remove a listing by ID. |
 | `/setup` | | Overview of all configured channels, roles, and feature toggles |
 | `/auctionfeed` | `view, channel, toggle, test` | Configure the server public auction feed channel |
 | `/config` | `view, channel, roles, alerts, chat` | Comprehensive server alert bindings |
