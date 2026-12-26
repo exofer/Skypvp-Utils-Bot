@@ -6,6 +6,7 @@ import { PrismaClient } from '@prisma/client';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tradeCommands, tradeOfferButton } from '../src/commands/public/trade.js';
+import { checkPermission } from '../src/permissions/guard.js';
 import { PermissionLevel } from '../src/permissions/levels.js';
 import { OFFER_PREFIX } from '../src/services/trades.js';
 
@@ -42,7 +43,7 @@ function server(id = 'guild') {
     id,
     members: {
       me: { id: 'bot' },
-      fetch: vi.fn(async (id: string) => ({ id })),
+      fetch: vi.fn(async (member: string | { user: string }) => ({ id: typeof member === 'string' ? member : member.user })),
     },
     channels: { fetch: vi.fn(async (id: string) => channels.get(id) ?? null) },
   };
@@ -68,11 +69,20 @@ function server(id = 'guild') {
   channels.set(channel.id, channel);
 
   async function slash(command: string, userId: string, options: Record<string, any> = {}) {
-    const editReply = vi.fn();
+    const deferReply = vi.fn();
+    const button = {
+      customId: 'trade_confirm:prompt', user: { id: userId }, guildId: id,
+      update: vi.fn(), deferUpdate: vi.fn(),
+    };
+    const awaitMessageComponent = vi.fn(async (collector) => {
+      if (options.preview) return options.preview(button, collector, editReply.mock.calls[0]![0]);
+      return button;
+    });
+    const editReply = vi.fn(async (_payload: any) => ({ awaitMessageComponent }));
     const module = tradeCommands.find((c) => c.data.name === command)!;
     await module.execute({
-      guild, guildId: id, user: { id: userId },
-      deferReply: vi.fn(), editReply,
+      guild, guildId: id, id: 'prompt', user: { id: userId },
+      deferReply, editReply,
       options: {
         getString: (key: string) => options[key] ?? null,
         getChannel: () => channel,
@@ -82,7 +92,8 @@ function server(id = 'guild') {
         getBoolean: () => options.sold,
       },
     } as any);
-    return editReply.mock.calls[0]![0];
+    if (command === 'trade') expect(deferReply).toHaveBeenCalledWith({ ephemeral: true });
+    return editReply.mock.calls.at(-1)![0];
   }
   async function offer(listing: { id: string; messageId: string | null }, userId: string) {
     const editReply = vi.fn();
@@ -90,7 +101,7 @@ function server(id = 'guild') {
       customId: OFFER_PREFIX + listing.id, guild, guildId: id, channel, user: { id: userId },
       message: { id: listing.messageId }, deferReply: vi.fn(), editReply,
     } as any);
-    return editReply.mock.calls[0]![0];
+    return editReply.mock.calls[0]![0].embeds[0].data.description;
   }
   async function post() {
     await slash('tradeadmin', 'admin', { sub: 'set' });
@@ -108,6 +119,65 @@ describe('Player trading', () => {
     expect((data[0]!.options![2] as any).choices.map((option: any) => option.value)).toEqual(['gold', 'igm']);
     expect(tradeCommands[3]!.permission).toBe(PermissionLevel.ADMIN);
     expect(data[3]!.options!.map((option) => option.name)).toEqual(['set', 'view', 'disable', 'remove']);
+  });
+
+  it('shows a private listing preview and sends the reviewed details only after seller confirmation', async () => {
+    const s = server();
+    await s.slash('tradeadmin', 'admin', { sub: 'set' });
+    const update = vi.fn();
+    const result = await s.slash('trade', 'seller', {
+      item: 'Diamond Sword', asking_price: '2.5m', currency: 'igm',
+      preview: async (button: any, collector: any, preview: any) => {
+        const fields = preview.embeds[0].toJSON().fields;
+        expect(fields.map((f: any) => f.value)).toEqual(['Diamond Sword', '**2.5m IGM**', '<@seller>']);
+        expect(preview.embeds[0].data.description).toContain('<#trade-guild>');
+        expect(preview.components[0].toJSON().components.map((c: any) => c.label)).toEqual(['Post Listing', 'Cancel']);
+        expect(collector.time).toBe(60_000);
+        expect(collector.filter(button)).toBe(true);
+        expect(collector.filter({ ...button, user: { id: 'intruder' } })).toBe(false);
+        expect(collector.filter({ ...button, guildId: 'other' })).toBe(false);
+        expect(collector.filter({ ...button, customId: 'trade_confirm:other' })).toBe(false);
+        expect(s.channel.send).not.toHaveBeenCalled();
+        expect(await db.tradeListing.count()).toBe(0);
+        return { ...button, update };
+      },
+    });
+    expect(result.components).toEqual([]);
+    expect(update).toHaveBeenCalledWith({ components: [] });
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(s.channel.send.mock.invocationCallOrder[0]!);
+    expect(result.embeds[0].data.description).toContain('Diamond Sword');
+    expect(s.channel.send).toHaveBeenCalledTimes(1);
+    expect(await db.tradeListing.count()).toBe(1);
+    const publicEmbed = s.channel.send.mock.calls[0]![0].embeds[0].toJSON();
+    expect(publicEmbed.fields.map((f: any) => f.value)).toEqual(['Diamond Sword', '**2.5m IGM**', '<@seller>']);
+    expect(publicEmbed.timestamp).toBeTruthy();
+    expect(publicEmbed.footer.text).toContain('Listing ID');
+  });
+
+  it('cancels, expires, and rechecks the seller and channel before posting', async () => {
+    const s = server();
+    await s.slash('tradeadmin', 'admin', { sub: 'set' });
+    const input = { item: 'Helmet', asking_price: '500', currency: 'gold' };
+    const update = vi.fn();
+    await s.slash('trade', 'seller', {
+      ...input, preview: (button: any) => ({ ...button, customId: 'trade_cancel:prompt', update }),
+    });
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
+    const timeout = await s.slash('trade', 'seller', {
+      ...input, preview: () => { throw new Error('time'); },
+    });
+    expect(timeout.components).toEqual([]);
+    expect(timeout.embeds[0].data.title).toContain('expired');
+    vi.mocked(checkPermission).mockResolvedValueOnce({ allowed: false });
+    await s.slash('trade', 'seller', input);
+    await s.slash('trade', 'seller', {
+      ...input, preview: async (button: any) => {
+        await s.slash('tradeadmin', 'admin', { sub: 'disable' });
+        return button;
+      },
+    });
+    expect(await db.tradeListing.count()).toBe(0);
+    expect(s.channel.send).not.toHaveBeenCalled();
   });
 
   it('validates price and configuration, posts an offer button, and lists the trade', async () => {
@@ -146,14 +216,14 @@ describe('Player trading', () => {
     expect(s.channel.threads.create.mock.calls[0]![0]).not.toHaveProperty('startMessage');
     const thread = s.threads[0];
     expect(thread.members.add.mock.calls).toEqual([['seller'], ['buyer']]);
-    expect(thread.send.mock.calls[0][0].content).toContain('SkyGuy');
+    expect(JSON.stringify(thread.send.mock.calls[0][0].embeds)).toContain('SkyGuy');
     expect(JSON.stringify(s.channel.send.mock.calls)).not.toContain('SkyGuy');
     expect(await s.offer(listing, 'buyer')).toContain('<#thread-0>');
     await s.offer(listing, 'other');
     expect(s.threads).toHaveLength(2);
     expect(s.threads[1].members.add.mock.calls).toEqual([['seller'], ['other']]);
-    expect(s.threads[1].send.mock.calls[0][0].content).toContain('IGN');
-    expect(s.threads[1].send.mock.calls[0][0].content).not.toContain('SkyGuy');
+    expect(JSON.stringify(s.threads[1].send.mock.calls[0][0].embeds)).toContain('IGN');
+    expect(JSON.stringify(s.threads[1].send.mock.calls[0][0].embeds)).not.toContain('SkyGuy');
   });
 
   it('prevents other sellers or admins in other guilds from closing, and archives every conversation on sale', async () => {
@@ -209,7 +279,7 @@ describe('Player trading', () => {
     const s = server();
     s.permissions.mockReturnValueOnce({ has: (flag) => flag !== PermissionFlagsBits.CreatePrivateThreads });
     const blocked = await s.slash('tradeadmin', 'admin', { sub: 'set' });
-    expect(blocked).toContain('Create Private Threads');
+    expect(blocked.embeds[0].data.description).toContain('Create Private Threads');
     expect(await db.guildConfig.count()).toBe(0);
     await s.slash('tradeadmin', 'admin', { sub: 'set' });
     s.channel.send.mockRejectedValueOnce(new Error('No access'));

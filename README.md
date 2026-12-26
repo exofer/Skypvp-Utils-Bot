@@ -67,7 +67,7 @@ Account links are self-reported and scoped to one Discord server. Each member ca
 | `/showign` | `[user]` | Show your own or another member’s linked IGN |
 | `/rename` | `[ign]` | Change your linked IGN or reapply it as your nickname |
 | `/unlink` | | Remove your link and restore your previous nickname if the linked nickname is still in use |
-| `/trade` | `<item> <asking_price> <currency>` | Post a listing for Gold or IGM. Prices accept amounts like `1,000` or `2.5m`. |
+| `/trade` | `<item> <asking_price> <currency>` | Preview the item, price and channel privately. Choose **Post Listing** within 60 seconds to list it for Gold or IGM, or **Cancel** to discard it. |
 | `/trades` | `[user] [page]` | Browse open listings or filter by seller. |
 | `/tradeclose` | `<listing> [sold]` | Withdraw a listing or mark it sold. This locks and archives its offer threads. |
 | `/player` | `<username>` | Comprehensive player profile & SkyPvP combat summary |

@@ -5,7 +5,8 @@ import {
 } from 'discord.js';
 import { Prisma, type TradeListing } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
-import { infoEmbed } from '../utils/embeds.js';
+import { APP, COLORS } from '../config/constants.js';
+import { errorEmbed, infoEmbed, successEmbed, warningEmbed } from '../utils/embeds.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('trades');
@@ -46,7 +47,9 @@ export async function configuredChannel(guild: Guild) {
   return channel?.type === ChannelType.GuildText ? channel : null;
 }
 
-export function priceLabel(listing: TradeListing) {
+export type TradeTerms = Pick<TradeListing, 'item' | 'askingPrice' | 'currency' | 'sellerId'>;
+
+export function priceLabel(listing: TradeTerms) {
   return `${listing.askingPrice} ${listing.currency === 'gold' ? 'Gold' : 'IGM'}`;
 }
 
@@ -54,32 +57,54 @@ export function tradeUrl(listing: TradeListing) {
   return `https://discord.com/channels/${listing.guildId}/${listing.channelId}/${listing.messageId}`;
 }
 
+function tradeCard(terms: TradeTerms, title: string, description: string) {
+  const gold = terms.currency === 'gold';
+  return infoEmbed(title, description)
+    .setColor(gold ? 0xffaa00 : COLORS.AUCTION)
+    .addFields(
+      { name: '📦 Item', value: escapeMarkdown(terms.item), inline: terms.item.length <= 24 },
+      { name: gold ? '🪙 Asking Price' : '💵 Asking Price', value: `**${priceLabel(terms)}**`, inline: true },
+      { name: '👤 Seller', value: `<@${terms.sellerId}>`, inline: true },
+    );
+}
+
+export function tradePreview(terms: TradeTerms, channelId: string) {
+  return tradeCard(terms, '🏷️ Review Your Listing',
+    `Post this listing in <#${channelId}>? Buyers can open a private thread with you by pressing **Offer**.`)
+    .setFooter({ text: 'SkyPvP Trading • Confirm within 60 seconds' });
+}
+
 function listingPayload(listing: TradeListing) {
   const open = listing.status === 'OPEN';
   const removed = listing.status === 'REMOVED';
-  const title = removed ? 'Trade removed by a moderator' : escapeMarkdown(listing.item);
-  const embed = infoEmbed(title)
-    .setAuthor({ name: `Trade • ${open ? 'Open' : listing.status === 'SOLD' ? 'Sold' : removed ? 'Removed' : 'Closed'}` })
-    .setFooter({ text: `Listing ID: ${listing.id}` });
-  if (!removed) {
-    embed.addFields(
-      { name: 'Asking price', value: priceLabel(listing), inline: true },
-      { name: 'Seller', value: `<@${listing.sellerId}>`, inline: true },
-    );
+  const sold = listing.status === 'SOLD';
+  const footer = { text: `${APP.FOOTER} • Listing ID: ${listing.id}` };
+  if (removed) {
+    const embed = warningEmbed('🛡️ Listing Removed', 'A moderator removed this listing and stopped new offers.');
+    return { embeds: [embed.setFooter(footer)], components: [], allowedMentions: { parse: [] } };
   }
-  if (open) embed.setDescription('Press **Offer** to start a private conversation with the seller.');
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId(OFFER_PREFIX + listing.id).setLabel('Offer')
-      .setStyle(ButtonStyle.Primary).setDisabled(!open)
-  );
-  return { embeds: [embed], components: removed ? [] : [row], allowedMentions: { parse: [] } };
+
+  const title = open ? '🏷️ SkyPvP Trade' : sold ? '✅ Trade Sold' : '🔒 Trade Closed';
+  const description = open
+    ? 'Press **Offer** to discuss a price with the seller in a private thread.'
+    : sold ? 'The seller marked this item as sold.' : 'The seller withdrew this listing.';
+  const embed = tradeCard(listing, title, description)
+    .setFooter(footer)
+    .setTimestamp(listing.createdAt);
+  if (!open) embed.setColor(sold ? COLORS.SUCCESS : COLORS.CHAT);
+  const button = new ButtonBuilder()
+    .setCustomId(OFFER_PREFIX + listing.id)
+    .setLabel(open ? 'Offer' : sold ? 'Sold' : 'Closed')
+    .setEmoji(open ? '💬' : sold ? '✅' : '🔒')
+    .setStyle(open ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    .setDisabled(!open);
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
+  return { embeds: [embed], components: [row], allowedMentions: { parse: [] } };
 }
 
-export async function publishTrade(
-  channel: TextChannel, sellerId: string, item: string, askingPrice: string, currency: string
-) {
+export async function publishTrade(channel: TextChannel, terms: TradeTerms) {
   const listing = await prisma.tradeListing.create({
-    data: { guildId: channel.guild.id, channelId: channel.id, sellerId, item, askingPrice, currency },
+    data: { guildId: channel.guild.id, channelId: channel.id, ...terms },
   });
   let post;
   try {
@@ -96,24 +121,24 @@ async function existingThread(channel: TextChannel, threadId: string) {
   try {
     const thread = await channel.guild.channels.fetch(threadId, { force: true });
     if (thread?.type !== ChannelType.PrivateThread || thread.parentId !== channel.id) return null;
-    if (thread.locked) return 'A moderator locked this offer thread.';
+    if (thread.locked) return warningEmbed('🔒 Offer Locked', 'A moderator locked this offer thread.');
     if (thread.archived) await thread.setArchived(false);
-    return `Continue your offer in <#${thread.id}>.`;
+    return infoEmbed('💬 Existing Offer', `Continue your offer in <#${thread.id}>.`);
   } catch (error: any) {
     if (error?.code === 10003) return null; // Deleted thread
     throw error;
   }
 }
 
-export async function openOffer(channel: TextChannel, listing: TradeListing, buyerId: string): Promise<string> {
+export async function openOffer(channel: TextChannel, listing: TradeListing, buyerId: string) {
   const { guild } = channel;
-  if (listing.sellerId === buyerId) return 'You cannot make an offer on your own listing. Use `/tradeclose` to close it.';
+  if (listing.sellerId === buyerId) return infoEmbed('🏷️ Your Listing', 'Use `/tradeclose` to withdraw your own listing or mark it sold.');
   const [seller, buyer] = await Promise.all([
     guild.members.fetch(listing.sellerId),
     guild.members.fetch(buyerId),
   ]);
   if (!canChat(channel, seller) || !canChat(channel, buyer)) {
-    return 'Both members need View Channel and Send Messages in Threads in the trade channel.';
+    return errorEmbed('Missing Thread Access', 'Both members need **View Channel** and **Send Messages in Threads** in the trade channel.');
   }
 
   const pair = { listingId: listing.id, buyerId };
@@ -134,7 +159,7 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return null;
     throw error;
   });
-  if (!offer) return 'Your offer thread is being created. Press Offer again shortly to open it.';
+  if (!offer) return infoEmbed('Creating Offer Thread', 'Press **Offer** again in a moment to open your conversation.');
 
   let thread: TextThreadChannel | undefined;
   try {
@@ -154,8 +179,11 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
     const question = linked
       ? `Is \`${linked.ign}\` still your IGN? Confirm it here and share your offer.`
       : 'What is your in-game name (IGN)? Send it here along with your offer.';
+    const embed = tradeCard(listing, '🤝 Private Trade Offer', `[View the original listing](${tradeUrl(listing)})`)
+      .addFields({ name: '🎮 Your IGN & Offer', value: `<@${buyerId}> ${question}` });
     await thread.send({
-      content: `<@${buyerId}> ${question}\n<@${listing.sellerId}> is selling **${escapeMarkdown(listing.item)}** for **${priceLabel(listing)}**. [View listing](${tradeUrl(listing)})`,
+      content: `<@${buyerId}> • <@${listing.sellerId}>`,
+      embeds: [embed],
       allowedMentions: { users: [buyerId, listing.sellerId], parse: [] },
     });
     const { count } = await prisma.tradeOffer.updateMany({
@@ -163,7 +191,7 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
       data: { threadId: thread.id },
     });
     if (!count) throw new Error('The trade closed during thread creation.');
-    return `Discuss your offer in <#${thread.id}>.`;
+    return successEmbed('💬 Offer Thread Ready', `Share your IGN and offer in <#${thread.id}>.`);
   } catch (error) {
     await thread?.delete().catch((err) => log.warn({ err, listingId: listing.id }, 'Failed to clean up incomplete offer thread'));
     await prisma.tradeOffer.deleteMany({ where: { id: offer.id } });
@@ -174,7 +202,7 @@ export async function openOffer(channel: TextChannel, listing: TradeListing, buy
 export async function closeTrade(guild: Guild, id: string, sellerId: string | undefined, status: 'CLOSED' | 'SOLD' | 'REMOVED') {
   const where = { id, guildId: guild.id, sellerId, status: 'OPEN' };
   const { count } = await prisma.tradeListing.updateMany({ where, data: { status } });
-  if (!count) return 'No matching open listing was found. Check the listing ID.';
+  if (!count) return errorEmbed('Listing Unavailable', 'No matching open listing was found. Check the listing ID.');
   const listing = await prisma.tradeListing.findUniqueOrThrow({
     where: { id },
     include: { offers: { where: { threadId: { not: null } } } },
@@ -206,7 +234,13 @@ export async function closeTrade(guild: Guild, id: string, sellerId: string | un
       }
     }
   }
-  const result = status === 'SOLD' ? 'marked as sold' : status === 'REMOVED' ? 'removed by staff' : 'closed';
-  const warning = failed ? ` Discord couldn’t update ${failed} message(s) or thread(s). Ask an admin to check the bot’s permissions.` : '';
-  return `Trade \`${id}\` was ${result}.${warning}`;
+  const title = status === 'SOLD' ? '✅ Trade Sold' : status === 'REMOVED' ? '🛡️ Listing Removed' : '🔒 Trade Closed';
+  const summary = `**${escapeMarkdown(listing.item)}** • ${priceLabel(listing)}`;
+  if (failed) {
+    return warningEmbed(title, `${summary}\nDiscord couldn’t update ${failed} message(s) or thread(s). Ask an admin to check the bot’s permissions.`);
+  }
+  const countThreads = listing.offers.length;
+  const note = countThreads === 0 ? 'No offers were open.'
+    : `Archived and locked **${countThreads}** offer ${countThreads === 1 ? 'thread' : 'threads'}.`;
+  return successEmbed(title, `${summary}\n${note}`);
 }

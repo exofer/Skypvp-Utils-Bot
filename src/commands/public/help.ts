@@ -30,7 +30,7 @@ export const helpCommand: CommandModule = {
       {
         name: 'Player Trading',
         value:
-          '`/trade <item> <asking_price> <currency>` — Sell for Gold or IGM. Press **Offer** to discuss a listing privately.\n' +
+          '`/trade <item> <asking_price> <currency>` — Review and confirm your Gold or IGM listing privately before posting.\n' +
           '`/trades [user] [page]` — Browse open listings by seller\n' +
           '`/tradeclose <listing> [sold]` — Withdraw your listing or mark it sold and archive its offer threads',
         inline: false,

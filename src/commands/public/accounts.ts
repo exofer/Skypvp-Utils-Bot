@@ -1,8 +1,4 @@
 import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  ComponentType,
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
   type GuildMember,
@@ -14,6 +10,7 @@ import { PermissionLevel } from '../../permissions/levels.js';
 import { checkPermission } from '../../permissions/guard.js';
 import type { CommandModule } from '../../types/index.js';
 import { errorEmbed, infoEmbed, successEmbed, warningEmbed } from '../../utils/embeds.js';
+import { confirmAction } from '../../utils/confirmation.js';
 import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('minecraft-links');
@@ -31,18 +28,31 @@ function ignOption(option: SlashCommandStringOption) {
     .setMaxLength(16);
 }
 
+function avatarUrl(ign: string) {
+  return `https://mc-heads.net/avatar/${encodeURIComponent(ign)}/100`;
+}
+
+function accountCard(title: string, description: string, ign: string) {
+  return infoEmbed(title, description).setThumbnail(avatarUrl(ign));
+}
+
 function prompt(action: Action, current: MinecraftLink | null, ign: string) {
   const previous = current?.ign;
+  const footer = { text: 'SkyPvP Accounts • Confirm within 60 seconds' };
   if (action === 'unlink') {
-    return infoEmbed('Unlink Minecraft account?',
-      `Remove \`${previous}\` from your profile in this server? If your nickname still matches, I’ll restore your previous nickname.`);
+    return warningEmbed('🔓 Unlink Minecraft Account?', `Remove \`${ign}\` from your profile in this server?`)
+      .addFields({ name: '👤 Server Nickname', value: 'Your previous nickname will be restored if your current one still matches your IGN.' })
+      .setFooter(footer);
   }
   if (previous === ign) {
-    return infoEmbed('Update server nickname?', `Set your nickname in this server back to \`${ign}\`?`);
+    return accountCard('🎮 Restore Server Nickname?', `Set your nickname in this server back to \`${ign}\`?`, ign)
+      .setFooter(footer);
   }
-  const change = previous ? `Change your linked IGN from \`${previous}\` to \`${ign}\`` : `Link \`${ign}\``;
-  return infoEmbed(previous ? 'Change linked IGN?' : 'Link Minecraft account?',
-    `${change} and set your server nickname to \`${ign}\`?\n\nOther members can look up this self-reported name with \`/showign\`.`);
+  const title = previous ? '🎮 Change Linked IGN?' : '🎮 Link Minecraft Account?';
+  const change = previous ? `Replace \`${previous}\` with \`${ign}\`` : `Link \`${ign}\``;
+  return accountCard(title, `${change} and set your nickname to \`${ign}\` in this server?`, ign)
+    .addFields({ name: '👥 Who Can See It?', value: 'Members can use `/showign` to look up your self-reported IGN.' })
+    .setFooter(footer);
 }
 
 async function applyChange(member: GuildMember, current: MinecraftLink | null, ign: string, action: Action) {
@@ -91,14 +101,15 @@ async function applyChange(member: GuildMember, current: MinecraftLink | null, i
 
   if (unlink) {
     const result = changeNickname ? 'Your previous nickname was restored.' : 'Your current nickname was kept.';
-    return successEmbed('Account unlinked', `${summary} ${result}`);
+    return successEmbed('🔓 Account Unlinked', `${summary} ${result}`);
   }
-  return successEmbed(action === 'linkacc' ? 'Account linked' : 'Nickname updated', summary);
+  return successEmbed(action === 'linkacc' ? '✅ Account Linked' : '✅ Nickname Updated', summary)
+    .setThumbnail(avatarUrl(ign));
 }
 
 async function manageAccount(interaction: ChatInputCommandInteraction, action: Action) {
   if (!interaction.guild) {
-    await interaction.reply({ ephemeral: true, content: 'Use this command in a server.' });
+    await interaction.reply({ ephemeral: true, embeds: [errorEmbed('Server Only', 'Use this command in a server.')] });
     return;
   }
   const guild = interaction.guild;
@@ -128,36 +139,15 @@ async function manageAccount(interaction: ChatInputCommandInteraction, action: A
     return;
   }
 
-  const confirmId = `ign_confirm:${interaction.id}`;
-  const cancelId = `ign_cancel:${interaction.id}`;
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(confirmId)
-      .setLabel(action === 'unlink' ? 'Unlink' : 'Confirm')
-      .setStyle(action === 'unlink' ? ButtonStyle.Danger : ButtonStyle.Success),
-    new ButtonBuilder().setCustomId(cancelId).setLabel('Cancel').setStyle(ButtonStyle.Secondary)
-  );
-  const message = await interaction.editReply({
-    embeds: [prompt(action, current, ign).setFooter({ text: 'Confirm within 60 seconds.' })],
-    components: [row],
+  const confirmed = await confirmAction(interaction, {
+    prefix: 'ign',
+    preview: prompt(action, current, ign),
+    confirmLabel: action === 'unlink' ? 'Unlink' : action === 'rename' ? 'Update Nickname' : 'Link Account',
+    destructive: action === 'unlink',
+    cancelled: 'Your account and nickname are unchanged.',
   });
-  const button = await message.awaitMessageComponent({
-    componentType: ComponentType.Button,
-    filter: (click) => click.user.id === userId && click.guildId === guild.id &&
-      (click.customId === confirmId || click.customId === cancelId),
-    time: 60_000,
-  }).catch(() => null);
+  if (!confirmed) return;
 
-  if (!button) {
-    await interaction.editReply({ content: 'Confirmation expired. Run the command again to retry.', embeds: [], components: [] });
-    return;
-  }
-  if (button.customId === cancelId) {
-    await button.update({ content: 'Cancelled. Your account and nickname are unchanged.', embeds: [], components: [] });
-    return;
-  }
-
-  await button.deferUpdate();
   const finish = async (embed: ReturnType<typeof infoEmbed>) => {
     await interaction.editReply({ embeds: [embed], components: [] });
   };
@@ -211,7 +201,7 @@ export const accountCommands: CommandModule[] = [
     permission: PermissionLevel.PUBLIC,
     execute: async (interaction) => {
       if (!interaction.guildId) {
-        await interaction.reply({ ephemeral: true, content: 'Use this command in a server.' });
+        await interaction.reply({ ephemeral: true, embeds: [errorEmbed('Server Only', 'Use this command in a server.')] });
         return;
       }
       const target = interaction.options.getUser('user') ?? interaction.user;
@@ -224,8 +214,8 @@ export const accountCommands: CommandModule[] = [
         return;
       }
       await interaction.reply({
-        embeds: [infoEmbed('Minecraft IGN', `<@${target.id}> linked \`${link.ign}\` in this server.`)
-          .setFooter({ text: 'Self-reported by the member • Ownership unverified' })],
+        embeds: [accountCard('🎮 Minecraft Profile', `<@${target.id}> linked \`${link.ign}\` in this server.`, link.ign)
+          .setFooter({ text: 'SkyPvP Accounts • Self-reported by the member' })],
         allowedMentions: { parse: [] },
       });
     },
